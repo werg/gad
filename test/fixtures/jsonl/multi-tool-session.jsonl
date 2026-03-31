@@ -1,0 +1,6 @@
+{"type":"user","message":{"role":"user","content":"Find and update the config file"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Glob","input":{"pattern":"**/config.*"}}],"usage":{"output_tokens":40}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"src/config.ts\nconfig.json"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_02","name":"Read","input":{"file_path":"/home/user/project/src/config.ts"}}],"usage":{"output_tokens":35}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02","content":"export const config = { debug: false, port: 3000 };"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_03","name":"Edit","input":{"file_path":"/home/user/project/src/config.ts","old_string":"debug: false","new_string":"debug: true"}}],"usage":{"output_tokens":45}}}

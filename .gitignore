@@ -1,0 +1,7 @@
+dist
+node_modules
+.gad
+*.db
+*.db-wal
+*.db-shm
+grammars/*.wasm

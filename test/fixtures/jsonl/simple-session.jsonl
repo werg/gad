@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":"Read the file src/index.ts"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/home/user/project/src/index.ts"}}],"usage":{"output_tokens":50}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"export function main() { console.log('hello'); }"}]}}
+{"type":"assistant","message":{"role":"assistant","content":"I've read the file. It exports a main function that logs 'hello' to the console.","usage":{"output_tokens":30}}}

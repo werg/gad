@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "/home/user/project/src/config.ts",
+    "old_string": "debug: false",
+    "new_string": "debug: true"
+  },
+  "tool_response": "Successfully edited file",
+  "session_id": "session-abc123",
+  "cwd": "/home/user/project"
+}

@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/home/user/project/src/index.ts"
+  },
+  "tool_response": "export function main() { console.log('hello'); }",
+  "session_id": "session-abc123",
+  "cwd": "/home/user/project"
+}

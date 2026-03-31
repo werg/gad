@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+import { resolve, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { DaemonServer } from './server.js';
+import { DaemonClient } from './client.js';
+import { Gad } from '../gad.js';
+import { createClaudeCodeHooks } from '../hooks/claude-code.js';
+import { getRepoRoot } from '../git/context.js';
+
+const args = process.argv.slice(2);
+const command = args[0];
+
+function resolveRepoPath(): string {
+  const flagIdx = args.indexOf('--repo-path');
+  if (flagIdx !== -1 && args[flagIdx + 1]) {
+    return resolve(args[flagIdx + 1]);
+  }
+  const root = getRepoRoot(process.cwd());
+  if (root) return root;
+  return process.cwd();
+}
+
+async function main() {
+  const repoPath = resolveRepoPath();
+  const gadDir = join(repoPath, '.gad');
+
+  switch (command) {
+    case 'start': {
+      if (!existsSync(gadDir)) {
+        console.error(`No .gad directory at ${repoPath}. Run gad init first.`);
+        process.exit(1);
+      }
+
+      const client = new DaemonClient(join(gadDir, 'gad.sock'));
+      if (await client.ping()) {
+        console.log('Daemon already running.');
+        return;
+      }
+
+      const gad = Gad.open(repoPath);
+      const daemon = new DaemonServer(gadDir);
+
+      // Map of sessionId -> ClaudeCodeHooks
+      const hookInstances = new Map<string, ReturnType<typeof createClaudeCodeHooks>>();
+
+      function getHooks(sessionId: string, _gitBranch?: string) {
+        if (!hookInstances.has(sessionId)) {
+          hookInstances.set(sessionId, gad.createClaudeCodeHooks(sessionId));
+        }
+        return hookInstances.get(sessionId)!;
+      }
+
+      daemon.setHandler((req) => {
+        try {
+          const { sessionId, toolName, toolUseId, toolInput, toolResponse, gitBranch } = req.params;
+          const hooks = getHooks(sessionId, gitBranch);
+
+          if (req.method === 'preToolUse') {
+            hooks.preToolUse(toolName, toolInput, toolUseId);
+            return { ok: true };
+          } else if (req.method === 'postToolUse') {
+            hooks.postToolUse(toolName, toolInput, toolResponse, toolUseId);
+            return { ok: true };
+          }
+          return { ok: false, error: `Unknown method: ${req.method}` };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      });
+
+      await daemon.start();
+      console.log(`Daemon started at ${join(gadDir, 'gad.sock')} (PID ${process.pid})`);
+
+      // Keep process alive
+      process.on('SIGTERM', () => { daemon.stop(); gad.close(); process.exit(0); });
+      process.on('SIGINT', () => { daemon.stop(); gad.close(); process.exit(0); });
+      break;
+    }
+
+    case 'stop': {
+      const client = new DaemonClient(join(gadDir, 'gad.sock'));
+      if (!(await client.ping())) {
+        console.log('Daemon not running.');
+        return;
+      }
+      await client.shutdown();
+      console.log('Daemon stopped.');
+      break;
+    }
+
+    case 'status': {
+      const client = new DaemonClient(join(gadDir, 'gad.sock'));
+      const running = await client.ping();
+      if (running) {
+        const pidPath = join(gadDir, 'gad.pid');
+        const pid = existsSync(pidPath) ? readFileSync(pidPath, 'utf-8').trim() : 'unknown';
+        console.log(`Daemon running (PID ${pid})`);
+      } else {
+        console.log('Daemon not running.');
+      }
+      break;
+    }
+
+    case 'hook': {
+      // Hook script mode: reads JSON from stdin, forwards to daemon
+      const subcommand = args[1]; // 'pre' or 'post'
+
+      // Read JSON from stdin
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) {
+        chunks.push(chunk);
+      }
+      const input = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+
+      // Resolve repo from cwd in input
+      const hookCwd = input.cwd || process.cwd();
+      const hookRepoRoot = getRepoRoot(hookCwd) || hookCwd;
+      const hookGadDir = join(hookRepoRoot, '.gad');
+      const sockPath = join(hookGadDir, 'gad.sock');
+
+      const client = new DaemonClient(sockPath);
+
+      // Auto-start daemon if not running
+      if (!(await client.ping())) {
+        // Start daemon in background
+        const cliPath = process.argv[1];
+        execSync(`node ${cliPath} start --repo-path ${hookRepoRoot} &`, {
+          stdio: 'ignore',
+          cwd: hookRepoRoot,
+        });
+        // Wait briefly for socket
+        await new Promise(r => setTimeout(r, 500));
+      }
+
+      const method = subcommand === 'pre' ? 'preToolUse' : 'postToolUse';
+      const response = await client.send({
+        method: method as 'preToolUse' | 'postToolUse',
+        params: {
+          sessionId: input.session_id || input.sessionId || 'unknown',
+          toolName: input.tool_name,
+          toolUseId: input.tool_use_id || `${Date.now()}`,
+          toolInput: input.tool_input,
+          toolResponse: input.tool_response,
+          cwd: hookCwd,
+          gitBranch: input.git_branch,
+        },
+      });
+
+      // Output response to stdout for Claude Code
+      process.stdout.write(JSON.stringify(response) + '\n');
+      break;
+    }
+
+    default:
+      console.error('Usage: gad-daemon <start|stop|status|hook> [--repo-path <path>]');
+      process.exit(1);
+  }
+}
+
+main().catch(err => {
+  console.error(err.message);
+  process.exit(1);
+});
