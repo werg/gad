@@ -138,7 +138,7 @@ function mapParsedStructure(row: any): ParsedStructure {
 export function getAssumptionsForChange(
   db: Database,
   toolCallId: number,
-): Array<{ read: ToolCallRead; toolCall: ToolCall }> {
+): Array<{ read: ToolCallRead; toolCall: ToolCall; structures?: ParsedStructure[] }> {
   const rows = db.query<any>(
     `
     SELECT tcr.*, tc2.id as tc_id, tc2.session_id as tc_session_id, tc2.turn_id as tc_turn_id,
@@ -155,10 +155,30 @@ export function getAssumptionsForChange(
     [toolCallId, toolCallId],
   );
 
-  return rows.map((row: any) => ({
-    read: mapToolCallRead(row),
-    toolCall: mapToolCall(row, 'tc_'),
-  }));
+  return rows.map((row: any) => {
+    const read = mapToolCallRead(row);
+    const toolCall = mapToolCall(row, 'tc_');
+    let structures: ParsedStructure[] | undefined;
+
+    // If this read has a source blob and line range, find overlapping structures
+    if (read.sourceBlobHash && read.startLine != null && read.endLine != null) {
+      const structRows = db.query<any>(
+        `
+        SELECT * FROM parsed_structures
+        WHERE file_content_hash = ?
+          AND start_row <= ?
+          AND end_row >= ?
+        `,
+        [read.sourceBlobHash, read.endLine, read.startLine],
+      );
+
+      if (structRows.length > 0) {
+        structures = structRows.map(mapParsedStructure);
+      }
+    }
+
+    return { read, toolCall, structures };
+  });
 }
 
 /**

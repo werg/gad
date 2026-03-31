@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Database } from '../db/database.js';
 import { BlobStore } from '../cas/blob-store.js';
 import type { ParsedStructure } from '../types.js';
 import { detectLanguage } from './languages.js';
 import { extractName } from './name-extractor.js';
+
+/**
+ * Determine the package root directory, with a CJS fallback for bundled
+ * environments where `import.meta.url` is not available.
+ */
+function getPackageRoot(): string {
+  try {
+    return join(fileURLToPath(import.meta.url), '..', '..', '..');
+  } catch {
+    // CJS fallback
+    return join(__dirname, '..', '..');
+  }
+}
 
 /**
  * Tree-sitter based source code parser that stores AST structures in the
@@ -19,6 +32,8 @@ export class TreeSitterParser {
   private Parser: any = null;
   private grammars: Map<string, any> = new Map();
   private treeSitter: any = null;
+  private treeCache: Map<string, any> = new Map(); // contentHash → parsed tree
+  private maxTreeCacheSize = 100;
 
   constructor(
     private db: Database,
@@ -49,17 +64,15 @@ export class TreeSitterParser {
     if (this.grammars.has(language)) return true;
     if (!this.treeSitter) return false;
 
+    const packageRoot = getPackageRoot();
+
     const possiblePaths = [
       // Environment variable override
       ...(process.env.GAD_GRAMMAR_DIR
         ? [join(process.env.GAD_GRAMMAR_DIR, `tree-sitter-${language}.wasm`)]
         : []),
       // Grammars directory relative to package root
-      join(
-        fileURLToPath(import.meta.url),
-        '..', '..', '..', 'grammars',
-        `tree-sitter-${language}.wasm`,
-      ),
+      join(packageRoot, 'grammars', `tree-sitter-${language}.wasm`),
       // node_modules variations
       join('node_modules', `tree-sitter-${language}`, `tree-sitter-${language}.wasm`),
       join('node_modules', 'tree-sitter-wasms', `tree-sitter-${language}.wasm`),
@@ -80,7 +93,56 @@ export class TreeSitterParser {
         continue;
       }
     }
+
+    // Try downloading from the CDN
+    const downloaded = await this.downloadGrammar(language);
+    if (downloaded) {
+      try {
+        const lang = await this.treeSitter.Language.load(downloaded);
+        this.grammars.set(language, lang);
+        return true;
+      } catch { /* download was bad */ }
+    }
+
     return false;
+  }
+
+  /**
+   * Attempt to download a grammar WASM from the tree-sitter GitHub Pages CDN.
+   * Returns the local file path on success, or null on failure.
+   */
+  private async downloadGrammar(language: string): Promise<string | null> {
+    // Map language to repo name (some languages live in different repos)
+    const repoMap: Record<string, string> = {
+      'tsx': 'typescript',
+      'c_sharp': 'c-sharp',
+      'cpp': 'cpp',
+    };
+
+    const repoLang = repoMap[language] ?? language;
+    const filename = `tree-sitter-${language}.wasm`;
+
+    // Determine grammars directory
+    const grammarsDir = join(getPackageRoot(), 'grammars');
+    mkdirSync(grammarsDir, { recursive: true });
+    const outPath = join(grammarsDir, filename);
+
+    // Try CDN URLs
+    const urls = [
+      `https://tree-sitter.github.io/tree-sitter-${repoLang}/${filename}`,
+    ];
+
+    for (const url of urls) {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) continue;
+        const buffer = Buffer.from(await resp.arrayBuffer());
+        if (buffer.length < 1000) continue; // too small, probably an error page
+        writeFileSync(outPath, buffer);
+        return outPath;
+      } catch { continue; }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -101,6 +163,10 @@ export class TreeSitterParser {
     language?: string;
     includeLeaves?: boolean;
   }): Promise<ParsedStructure[]> {
+    // If we already have parsed structures in the DB for this content, reuse them
+    const existing = this.getStructures(params.contentHash);
+    if (existing.length > 0) return existing;
+
     const language = params.language ?? detectLanguage(params.filePath);
     if (!language) return [];
 
@@ -115,7 +181,19 @@ export class TreeSitterParser {
     const grammar = this.grammars.get(language)!;
     this.Parser.setLanguage(grammar);
 
-    const tree = this.Parser.parse(params.content);
+    // Check in-memory tree cache before parsing
+    let tree: any;
+    if (this.treeCache.has(params.contentHash)) {
+      tree = this.treeCache.get(params.contentHash);
+    } else {
+      tree = this.Parser.parse(params.content);
+      // Store in cache, evicting oldest entry if full
+      if (this.treeCache.size >= this.maxTreeCacheSize) {
+        const firstKey = this.treeCache.keys().next().value;
+        if (firstKey !== undefined) this.treeCache.delete(firstKey);
+      }
+      this.treeCache.set(params.contentHash, tree);
+    }
     const results: ParsedStructure[] = [];
 
     const walk = (

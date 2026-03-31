@@ -202,3 +202,89 @@ describe('TreeSitterParser – grammar unavailable', () => {
     expect(result).toEqual([]);
   });
 });
+
+describe('TreeSitterParser – grammar auto-download', () => {
+  let tmpDir: string;
+  let db: Database;
+  let blobs: BlobStore;
+  let parser: TreeSitterParser;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'gad-ts-download-'));
+    db = new Database(join(tmpDir, 'test.db'));
+    blobs = new BlobStore(join(tmpDir, 'blobs'));
+
+    const runner = new MigrationRunner(db);
+    runner.addMigration(migration001Initial);
+    runner.runAll();
+
+    parser = new TreeSitterParser(db, blobs);
+  });
+
+  afterEach(() => {
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('should download grammar from CDN when not available locally', async () => {
+    // Attempt to fetch the JavaScript grammar from the CDN to verify the
+    // download mechanism works.  If the network is unavailable we skip
+    // gracefully rather than failing.
+    let hasNetwork = true;
+    try {
+      const probe = await fetch(
+        'https://tree-sitter.github.io/tree-sitter-javascript/tree-sitter-javascript.wasm',
+        { method: 'HEAD' },
+      );
+      if (!probe.ok) hasNetwork = false;
+    } catch {
+      hasNetwork = false;
+    }
+
+    if (!hasNetwork) {
+      // Cannot reach CDN – skip gracefully
+      console.log('Skipping grammar download test: no network access');
+      return;
+    }
+
+    // Use a temporary GAD_GRAMMAR_DIR pointing to an empty dir so existing
+    // local grammars are not found, forcing a download.
+    const emptyGrammarDir = join(tmpDir, 'empty-grammars');
+    mkdtempSync(emptyGrammarDir + '-');
+    const origDir = process.env.GAD_GRAMMAR_DIR;
+    process.env.GAD_GRAMMAR_DIR = join(tmpDir, 'nonexistent-grammars');
+
+    try {
+      const contentHash = 'download_test_hash';
+      const code = 'function hello() { return 42; }';
+
+      // Ensure blob row exists for FK
+      db.execute(
+        'INSERT OR IGNORE INTO blobs (hash, size) VALUES (?, ?)',
+        [contentHash, code.length],
+      );
+
+      const result = await parser.parseFileVersion({
+        filePath: 'test.js',
+        contentHash,
+        content: code,
+        language: 'javascript',
+      });
+
+      // The parser should have auto-downloaded the grammar and parsed
+      expect(result.length).toBeGreaterThan(0);
+      const program = result.find((r) => r.nodeType === 'program');
+      expect(program).toBeDefined();
+    } finally {
+      if (origDir !== undefined) {
+        process.env.GAD_GRAMMAR_DIR = origDir;
+      } else {
+        delete process.env.GAD_GRAMMAR_DIR;
+      }
+    }
+  });
+});

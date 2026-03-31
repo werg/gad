@@ -1,7 +1,14 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createTestGad } from '../helpers/test-gad.js';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { Database } from '../../src/db/database.js';
+import { BlobStore } from '../../src/cas/blob-store.js';
+import { MigrationRunner } from '../../src/db/migrations.js';
+import { migration001Initial } from '../../src/db/migrations/001-initial.js';
+import { TreeSitterParser } from '../../src/parsing/parser.js';
 
 describe('Performance benchmarks', () => {
   let cleanup: (() => void) | undefined;
@@ -76,3 +83,81 @@ describe('Performance benchmarks', () => {
     console.log(`  Walk 1000-chunk graph: ${elapsed.toFixed(0)}ms`);
   });
 });
+
+const GRAMMARS_DIR = join(
+  fileURLToPath(import.meta.url),
+  '..', '..', '..', 'grammars',
+);
+
+function grammarAvailable(language: string): boolean {
+  return existsSync(join(GRAMMARS_DIR, `tree-sitter-${language}.wasm`));
+}
+
+describe.skipIf(!grammarAvailable('typescript'))(
+  'Tree-sitter benchmark',
+  () => {
+    let tmpDir: string;
+    let db: Database;
+    let blobs: BlobStore;
+    let parser: TreeSitterParser;
+
+    afterEach(() => {
+      try { db?.close(); } catch { /* */ }
+      if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it('should parse 100 TypeScript files with tree-sitter in under 30 seconds', async () => {
+      tmpDir = mkdtempSync(join(tmpdir(), 'gad-ts-bench-'));
+      db = new Database(join(tmpDir, 'bench.db'));
+      blobs = new BlobStore(join(tmpDir, 'blobs'));
+
+      const runner = new MigrationRunner(db);
+      runner.addMigration(migration001Initial);
+      runner.runAll();
+
+      parser = new TreeSitterParser(db, blobs);
+
+      // Generate 100 small TypeScript files
+      const files: Array<{ path: string; hash: string; content: string }> = [];
+      for (let i = 0; i < 100; i++) {
+        const content = [
+          `export interface Item${i} {`,
+          `  id: number;`,
+          `  name: string;`,
+          `  value: number;`,
+          `}`,
+          ``,
+          `export function create${i}(name: string, value: number): Item${i} {`,
+          `  return { id: ${i}, name, value };`,
+          `}`,
+          ``,
+          `export function validate${i}(item: Item${i}): boolean {`,
+          `  return item.id >= 0 && item.name.length > 0 && item.value >= 0;`,
+          `}`,
+        ].join('\n');
+        const hash = `bench-hash-${i}`;
+        files.push({ path: `src/module-${i}.ts`, hash, content });
+      }
+
+      const start = performance.now();
+      for (const file of files) {
+        await parser.parseFileVersion({
+          filePath: file.path,
+          contentHash: file.hash,
+          content: file.content,
+          language: 'typescript',
+        });
+      }
+      const elapsed = performance.now() - start;
+
+      expect(elapsed).toBeLessThan(30000);
+      console.log(`  Parse 100 TypeScript files: ${elapsed.toFixed(0)}ms`);
+
+      // Verify all files were parsed
+      for (const file of files) {
+        const structures = parser.getStructures(file.hash);
+        expect(structures.length).toBeGreaterThan(0);
+      }
+    });
+  },
+);

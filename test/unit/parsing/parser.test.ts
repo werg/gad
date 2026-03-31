@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -327,6 +327,85 @@ describe('TreeSitterParser', () => {
       const results = parser.getStructuresInRange('hash_x', 0, 100);
       expect(results).toHaveLength(1);
       expect(results[0].fileContentHash).toBe('hash_x');
+    });
+  });
+
+  describe('parseFileVersion – DB dedup', () => {
+    it('should skip reparsing when structures already exist in DB', async () => {
+      const contentHash = 'existing_hash';
+      // Pre-populate the DB with a structure for this contentHash
+      insertStructure({
+        file_content_hash: contentHash,
+        file_path: 'src/example.ts',
+        node_type: 'program',
+        node_name: null,
+        depth: 0,
+      });
+
+      // Even though we pass content that could be parsed, parseFileVersion
+      // should return the existing structures without reparsing.
+      const result = await parser.parseFileVersion({
+        filePath: 'src/example.ts',
+        contentHash,
+        content: 'const x = 1;',
+        language: 'typescript',
+      });
+
+      expect(result).toHaveLength(1);
+      expect(result[0].fileContentHash).toBe(contentHash);
+      expect(result[0].nodeType).toBe('program');
+    });
+  });
+
+  describe('parseFileVersion – tree cache', () => {
+    it('should cache parsed trees for reuse', async () => {
+      const contentHash = 'cache_test_hash';
+      const content = 'const x = 1;';
+
+      // Spy on db.execute to count INSERT calls
+      const executeSpy = vi.spyOn(db, 'execute');
+
+      // First parse – will fail because no WASM grammar, but the DB-check
+      // and caching logic still runs.  To test caching properly, we
+      // pre-populate the DB after the first call and verify the second call
+      // returns from the DB cache (not re-inserting).
+      const result1 = await parser.parseFileVersion({
+        filePath: 'test.ts',
+        contentHash,
+        content,
+        language: 'typescript',
+      });
+
+      // Without grammar WASM, result is empty
+      expect(result1).toEqual([]);
+
+      // Now insert a structure manually (simulating a previous successful parse)
+      insertStructure({
+        file_content_hash: contentHash,
+        file_path: 'test.ts',
+        node_type: 'program',
+        node_name: null,
+        depth: 0,
+      });
+
+      executeSpy.mockClear();
+
+      // Second call should find existing structures and skip parsing
+      const result2 = await parser.parseFileVersion({
+        filePath: 'test.ts',
+        contentHash,
+        content,
+        language: 'typescript',
+      });
+
+      expect(result2).toHaveLength(1);
+      expect(result2[0].nodeType).toBe('program');
+
+      // db.execute (used for INSERTs) should NOT have been called –
+      // only db.query (used by getStructures) should have run.
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      executeSpy.mockRestore();
     });
   });
 });

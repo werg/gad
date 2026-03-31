@@ -70,6 +70,7 @@ export class Gad {
 
   // === Static constructors ===
 
+  /** Initialize a new gad instance, creating the .gad/ directory, database, and config. */
   static init(repoPath: string, options?: GadInitOptions): Gad {
     const gadDir = join(repoPath, '.gad');
     mkdirSync(gadDir, { recursive: true });
@@ -117,6 +118,7 @@ export class Gad {
     return gad;
   }
 
+  /** Open an existing gad instance from a .gad/ directory. Runs any pending migrations. */
   static open(repoPath: string): Gad {
     const gadDir = join(repoPath, '.gad');
     if (!existsSync(gadDir)) {
@@ -158,35 +160,43 @@ export class Gad {
   // === Convenience methods (delegate to subsystems) ===
 
   // File tracking
+  /** Snapshot a file: read from disk, hash, store blob, record version. Path is relative to repo root. */
   snapshotFile(path: string, opts?: { sessionId?: string; toolCallId?: number }): FileVersion {
     return this.files.snapshotFile(path, opts);
   }
 
+  /** Get the current tracked state of a file. */
   getTrackedFile(path: string, branch?: string): TrackedFile | null {
     return this.files.getTrackedFile(path, branch);
   }
 
+  /** List all tracked files for a branch. */
   getTrackedFiles(branch?: string): TrackedFile[] {
     return this.files.getTrackedFiles(branch);
   }
 
+  /** Get version history for a file, ordered by recording time. */
   getFileHistory(path: string, opts?: { branch?: string; limit?: number; since?: string }): FileVersion[] {
     return this.files.getFileHistory(path, opts);
   }
 
+  /** Retrieve file content by its SHA-256 hash. Returns null if blob not found. */
   getFileContent(hash: string): string | null {
     return this.blobs.retrieveString(hash);
   }
 
+  /** Compute a unified diff between two file versions by content hash. */
   diffVersions(hashA: string, hashB: string): string {
     return this.files.diffVersions(hashA, hashB);
   }
 
+  /** Snapshot multiple files matching glob patterns. Uses fast-glob for matching. */
   snapshotAll(patterns: string[]): FileVersion[] {
     return this.files.snapshotAll(patterns, this.config.ignorePatterns);
   }
 
   // Session tracking
+  /** Create a new tracking session. Auto-detects git branch. */
   createSession(params: {
     id?: string;
     parentSessionId?: string;
@@ -200,6 +210,7 @@ export class Gad {
     });
   }
 
+  /** Record a conversation turn within a session. */
   recordTurn(params: {
     sessionId: string;
     role: string;
@@ -211,11 +222,13 @@ export class Gad {
     return this.sessions.recordTurn(params);
   }
 
+  /** End a session, setting its ended_at timestamp. */
   endSession(sessionId: string): void {
     this.sessions.endSession(sessionId);
   }
 
   // Tool call tracking
+  /** Begin tracking a tool call. Returns a handle for recording reads and mutations. */
   beginToolCall(params: {
     sessionId: string;
     turnId?: number;
@@ -230,6 +243,7 @@ export class Gad {
   }
 
   // Plan tracking
+  /** Record an immutable plan snapshot. Content is stored in the blob store. */
   recordPlan(params: {
     sourcePath?: string;
     content: string;
@@ -240,27 +254,33 @@ export class Gad {
     return this.plans.recordPlan(params);
   }
 
+  /** Mark a plan as superseded by another plan. */
   supersedePlan(oldPlanId: number, newPlanId: number): void {
     this.plans.supersedePlan(oldPlanId, newPlanId);
   }
 
+  /** Get all non-superseded plans. */
   getActivePlans(): Plan[] {
     return this.plans.getActivePlans();
   }
 
+  /** Follow the supersedence chain for a plan (forward and backward). */
   getPlanChain(planId: number): Plan[] {
     return this.plans.getPlanChain(planId);
   }
 
+  /** Get all plan snapshots for a given source path. */
   getPlanHistory(sourcePath: string): Plan[] {
     return this.plans.getPlanHistory(sourcePath);
   }
 
+  /** Find all plans with a specific content hash. */
   getPlansByHash(hash: string): Plan[] {
     return this.plans.getPlansByHash(hash);
   }
 
   // Semantic graph
+  /** Create a semantic chunk (upsert by content hash) with optional relations and provenance. */
   createChunk(params: {
     content: string;
     chunkType?: string;
@@ -272,14 +292,17 @@ export class Gad {
     return this.chunks.createChunk(params);
   }
 
+  /** Record that one semantic chunk supersedes another. Supports fan-out. */
   supersedeChunk(oldHash: string, newHash: string): void {
     this.chunks.supersedeChunk(oldHash, newHash);
   }
 
+  /** Add a relation from a semantic chunk to a target (by content hash or ID). */
   relateChunk(chunkHash: string, targetType: string, targetHash: string): void {
     this.semantic.relateChunk(chunkHash, targetType, targetHash);
   }
 
+  /** BFS traversal of the semantic dependency graph from a starting chunk. */
   walkDependencies(
     startHash: string,
     opts?: { maxDepth?: number; targetTypes?: string[]; includeSuperseded?: boolean },
@@ -287,27 +310,33 @@ export class Gad {
     return this.semantic.walkDependencies(startHash, opts);
   }
 
+  /** Get all non-superseded semantic chunks, with optional filters. */
   getActiveChunks(opts?: { chunkTypes?: string[]; attribution?: string; since?: string }): SemanticChunk[] {
     return this.chunks.getActiveChunks(opts);
   }
 
+  /** Get all provenance mentions for a semantic chunk. */
   getChunkMentions(chunkHash: string): SemanticChunkMention[] {
     return this.chunks.getChunkMentions(chunkHash);
   }
 
+  /** Follow the supersedence chain for a chunk in both directions. */
   getChunkChain(chunkHash: string): SemanticChunk[] {
     return this.chunks.getChunkChain(chunkHash);
   }
 
+  /** Get all semantic chunks related to a target. */
   getChunksFor(targetType: string, targetHash: string, opts?: { chunkTypes?: string[]; includeSuperseded?: boolean }): SemanticChunk[] {
     return this.semantic.getChunksFor(targetType, targetHash, opts);
   }
 
+  /** Get all relations for a semantic chunk. */
   getRelationsFor(chunkHash: string): SemanticRelation[] {
     return this.semantic.getRelationsFor(chunkHash);
   }
 
   // Tree-sitter parsing
+  /** Parse a file version with tree-sitter and store structural AST nodes. */
   async parseFileVersion(params: {
     filePath: string;
     contentHash: string;
@@ -318,62 +347,76 @@ export class Gad {
     return this.parser.parseFileVersion(params);
   }
 
+  /** Get parsed structures for a file version by content hash. */
   getStructures(contentHash: string, opts?: { nodeTypes?: string[]; minDepth?: number; maxDepth?: number }): ParsedStructure[] {
     return this.parser.getStructures(contentHash, opts);
   }
 
+  /** Find parsed structures by name across all versions. */
   findByName(name: string, opts?: { nodeType?: string; filePath?: string }): ParsedStructure[] {
     return this.parser.findByName(name, opts);
   }
 
+  /** Find all occurrences of identical content (by hash) across files and versions. */
   findByContentHash(contentHash: string): ParsedStructure[] {
     return this.parser.findByContentHash(contentHash);
   }
 
+  /** Get parsed structures overlapping a line range in a file version. */
   getStructuresInRange(fileHash: string, startLine: number, endLine: number): ParsedStructure[] {
     return this.parser.getStructuresInRange(fileHash, startLine, endLine);
   }
 
+  /** Get list of languages supported by tree-sitter parsing. */
   getSupportedLanguages(): string[] {
     return getSupportedLanguages();
   }
 
   // Git context
+  /** Get the current git branch, or null if not in a git repo. */
   getCurrentBranch(): string | null {
     return getCurrentBranch(this.repoPath);
   }
 
+  /** Get the current git commit hash, or null if not in a git repo. */
   getCurrentCommit(): string | null {
     return getCurrentCommit(this.repoPath);
   }
 
+  /** Get files changed since a git commit. */
   getChangedFilesSince(commit: string): string[] {
     return getChangedFilesSince(this.repoPath, commit);
   }
 
   // Raw SQL
+  /** Run a read-only SQL query against the gad database. */
   query<T = unknown>(sql: string, params?: unknown[]): T[] {
     return this.db.query<T>(sql, params);
   }
 
+  /** Execute a SQL statement (INSERT/UPDATE/DELETE). */
   execute(sql: string, params?: unknown[]): ExecuteResult {
     return this.db.execute(sql, params);
   }
 
+  /** Run a function inside a SQLite transaction. */
   transaction<T>(fn: (gad: Gad) => T): T {
     return this.db.transaction(() => fn(this));
   }
 
   // JSONL import
+  /** Import a Claude Code JSONL session log file. */
   importSessionFromLog(path: string, opts?: { parentSessionId?: string }): Session {
     return this.jsonl.importSession(path, opts);
   }
 
+  /** Import all sessions from a Claude Code project directory. */
   importProjectSessions(projectDir: string): Session[] {
     return this.jsonl.importProjectSessions(projectDir);
   }
 
   // Hook factories
+  /** Create Claude Code hook handlers for a session. */
   createClaudeCodeHooks(sessionId: string): ClaudeCodeHooks {
     return createClaudeCodeHooks({
       fileTracker: this.files,
@@ -387,6 +430,7 @@ export class Gad {
     });
   }
 
+  /** Create Agents SDK hook handlers with session tracking and message recording. */
   createAgentHooks(opts?: AgentHooksOptions): AgentHooks {
     return createAgentHooks({
       fileTracker: this.files,
@@ -400,18 +444,22 @@ export class Gad {
   }
 
   // Lifecycle
+  /** Close the database connection and release resources. */
   close(): void {
     this.db.close();
   }
 
+  /** Get the absolute path to the repository root. */
   getRepoPath(): string {
     return this.repoPath;
   }
 
+  /** Get the absolute path to the .gad/ directory. */
   getGadDir(): string {
     return this.gadDir;
   }
 
+  /** Get a copy of the current gad configuration. */
   getConfig(): GadConfig {
     return { ...this.config };
   }
