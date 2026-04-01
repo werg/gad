@@ -163,8 +163,10 @@ export class JsonlParser {
 
       // Find parent session if we imported the top-level JSONL
       const parentSession = sessions.find(s => {
-        const meta = s.metadata ? JSON.parse(s.metadata) : {};
-        return meta.claudeCodeSessionId === entry.name;
+        try {
+          const meta = s.metadata ? JSON.parse(s.metadata) : {};
+          return meta.claudeCodeSessionId === entry.name;
+        } catch { return false; }
       });
 
       for (const file of readdirSync(subagentsDir, { withFileTypes: true })) {

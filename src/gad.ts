@@ -1,6 +1,6 @@
 import { mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { Database } from './db/database.js';
 import { BlobStore } from './cas/blob-store.js';
 import { MigrationRunner } from './db/migrations.js';
@@ -454,7 +454,7 @@ export class Gad {
       for (const filePath of entry.files) {
         try {
           // Get file content at that commit
-          const content = execSync(`git show ${entry.hash}:${filePath}`, {
+          const content = execFileSync('git', ['show', `${entry.hash}:${filePath}`], {
             cwd: this.repoPath,
             encoding: 'utf-8',
             stdio: ['pipe', 'pipe', 'pipe'],

@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 export function getCurrentBranch(repoPath: string): string | null {
   try {
-    const result = execSync('git rev-parse --abbrev-ref HEAD', {
+    const result = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd: repoPath,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -15,7 +15,7 @@ export function getCurrentBranch(repoPath: string): string | null {
 
 export function getCurrentCommit(repoPath: string): string | null {
   try {
-    const result = execSync('git rev-parse HEAD', {
+    const result = execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: repoPath,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -28,7 +28,7 @@ export function getCurrentCommit(repoPath: string): string | null {
 
 export function isGitRepo(path: string): boolean {
   try {
-    const result = execSync('git rev-parse --is-inside-work-tree', {
+    const result = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
       cwd: path,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -41,7 +41,7 @@ export function isGitRepo(path: string): boolean {
 
 export function getRepoRoot(path: string): string | null {
   try {
-    const result = execSync('git rev-parse --show-toplevel', {
+    const result = execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: path,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -62,11 +62,11 @@ export interface GitLogEntry {
 
 export function getGitLog(repoPath: string, opts?: { limit?: number; since?: string }): GitLogEntry[] {
   try {
-    let cmd = 'git log --pretty=format:"%H|%an|%aI|%s" --name-only';
-    if (opts?.limit) cmd += ` -${opts.limit}`;
-    if (opts?.since) cmd += ` --since="${opts.since}"`;
+    const args = ['log', '--pretty=format:%H|%an|%aI|%s', '--name-only'];
+    if (opts?.limit) args.push(`-${opts.limit}`);
+    if (opts?.since) args.push(`--since=${opts.since}`);
 
-    const result = execSync(cmd, {
+    const result = execFileSync('git', args, {
       cwd: repoPath,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -93,7 +93,7 @@ export function getGitLog(repoPath: string, opts?: { limit?: number; since?: str
 
 export function getChangedFilesSince(repoPath: string, commit: string): string[] {
   try {
-    const result = execSync(`git diff --name-only ${commit}`, {
+    const result = execFileSync('git', ['diff', '--name-only', commit], {
       cwd: repoPath,
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],

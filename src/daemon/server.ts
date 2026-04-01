@@ -46,11 +46,18 @@ export class DaemonServer {
         try { unlinkSync(this.socketPath); } catch { /* ignore */ }
       }
 
+      const MAX_BUFFER = 1024 * 1024; // 1MB limit per connection
+
       this.server = createServer((socket: Socket) => {
         this.resetIdleTimer();
         let buffer = '';
         socket.on('data', (data) => {
           buffer += data.toString();
+          if (buffer.length > MAX_BUFFER) {
+            socket.write(JSON.stringify({ ok: false, error: 'Request too large' }) + '\n');
+            socket.destroy();
+            return;
+          }
           const lines = buffer.split('\n');
           buffer = lines.pop()!;
           for (const line of lines) {

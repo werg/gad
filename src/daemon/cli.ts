@@ -1,6 +1,6 @@
 import { resolve, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { DaemonServer } from './server.js';
 import { DaemonClient } from './client.js';
 import { Gad } from '../gad.js';
@@ -122,12 +122,14 @@ async function main() {
 
       // Auto-start daemon if not running
       if (!(await client.ping())) {
-        // Start daemon in background
+        // Start daemon in background (detached, no shell)
         const cliPath = process.argv[1];
-        execSync(`node ${cliPath} start --repo-path ${hookRepoRoot} &`, {
+        const child = spawn('node', [cliPath, 'start', '--repo-path', hookRepoRoot], {
           stdio: 'ignore',
           cwd: hookRepoRoot,
+          detached: true,
         });
+        child.unref();
         // Wait briefly for socket
         await new Promise(r => setTimeout(r, 500));
       }
