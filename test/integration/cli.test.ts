@@ -47,7 +47,7 @@ describe('gad CLI', () => {
 
       const output = runCli(`init --repo-path ${repo.path}`);
       expect(output).toContain('Initializing gad');
-      expect(output).toContain('Done.');
+      expect(output).toContain('Database: .gad/gad.db');
 
       expect(existsSync(join(repo.path, '.gad', 'gad.db'))).toBe(true);
       expect(existsSync(join(repo.path, '.gad', 'config.json'))).toBe(true);
@@ -59,9 +59,9 @@ describe('gad CLI', () => {
       });
 
       const output = runCli(`init --repo-path ${repo.path}`);
-      expect(output).toContain('Tracked files:');
+      expect(output).toContain('files tracked');
       // Should have at least 1 tracked file
-      expect(output).not.toContain('Tracked files: 0');
+      expect(output).not.toContain('0 files tracked');
     });
 
     it('should skip snapshot with --no-snapshot', () => {
@@ -70,7 +70,7 @@ describe('gad CLI', () => {
       });
 
       const output = runCli(`init --no-snapshot --repo-path ${repo.path}`);
-      expect(output).toContain('Tracked files: 0');
+      expect(output).toContain('0 files tracked');
     });
   });
 

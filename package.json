@@ -17,6 +17,7 @@
     "gad-daemon": "./dist/daemon/cli.js"
   },
   "scripts": {
+    "gad": "tsx src/cli.ts",
     "build": "tsup",
     "test": "vitest run --project unit --project integration",
     "test:unit": "vitest run --project unit",

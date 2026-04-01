@@ -37,20 +37,52 @@ async function main() {
     case 'init': {
       const repoPath = resolveRepoPath();
       const noSnapshot = args.includes('--no-snapshot');
+      const doBootstrap = args.includes('--bootstrap');
+      const noImport = args.includes('--no-import');
       const patterns = getPositionalArgs('init');
 
-      console.log(`Initializing gad in ${repoPath}...`);
+      console.log(`Initializing gad in ${repoPath}`);
+
       const gad = Gad.init(repoPath, {
         snapshotBaseline: !noSnapshot,
         trackPatterns: patterns.length > 0 ? patterns : undefined,
       });
 
       const tracked = gad.getTrackedFiles();
-      console.log(`  Database: ${join(repoPath, '.gad', 'gad.db')}`);
-      console.log(`  Tracked files: ${tracked.length}`);
+      console.log(`  \u2713 ${tracked.length} files tracked`);
+
+      if (!noSnapshot && !noImport) {
+        // Auto-import Claude Code sessions + git history + parse
+        const result = await gad.onboard({
+          importSessions: true,
+          replayGitHistory: true,
+          bootstrap: doBootstrap,
+          onProgress: (step, detail) => {
+            const icons: Record<string, string> = {
+              snapshot: '\u2713', import: '\u2193', git: '\u21BB', parse: '\u2318', bootstrap: '\uD83D\uDD0D',
+            };
+            console.log(`  ${icons[step] ?? '\u2022'} ${detail}`);
+          },
+        });
+
+        if (result.sessionsImported > 0) console.log(`  \u2713 ${result.sessionsImported} sessions imported`);
+        if (result.gitVersionsBackfilled > 0) console.log(`  \u2713 ${result.gitVersionsBackfilled} git versions backfilled`);
+        if (result.chunksCreated > 0) console.log(`  \u2713 ${result.chunksCreated} semantic chunks created`);
+      }
+
+      // Summary
+      const versions = gad.query<{c:number}>('SELECT COUNT(*) as c FROM file_versions')[0]?.c ?? 0;
+      const sessions = gad.sessions.getSessions().length;
+      console.log('');
+      console.log(`  Database: .gad/gad.db`);
+      console.log(`  ${tracked.length} files | ${versions} versions | ${sessions} sessions`);
+
+      if (!doBootstrap) {
+        console.log('');
+        console.log('  Run `gad init --bootstrap` to also populate the semantic graph.');
+      }
 
       gad.close();
-      console.log('Done.');
       break;
     }
 
@@ -249,8 +281,10 @@ async function main() {
       console.log(`gad -- track agentic file modifications
 
 Commands:
-  gad init [patterns...]       Initialize gad in current repo (snapshots all files)
+  gad init [patterns...]       Initialize gad: snapshot files, import sessions, replay git
     --no-snapshot              Skip initial file snapshot
+    --no-import                Skip session import, git replay, and parsing
+    --bootstrap                Also run semantic bootstrap (costs money)
     --repo-path <path>         Override repo path
 
   gad status                   Show tracking status

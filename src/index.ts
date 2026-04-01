@@ -54,7 +54,7 @@ export { ToolCallTracker } from './tracking/tool-call-tracker.js';
 export type { ToolCallHandle } from './tracking/tool-call-tracker.js';
 
 // Git context
-export { getCurrentBranch, getCurrentCommit, isGitRepo, getRepoRoot, getChangedFilesSince, getGitLog } from './git/context.js';
+export { getCurrentBranch, getCurrentCommit, isGitRepo, getRepoRoot, getChangedFilesSince, getGitLog, getTrackedGitFiles, getClaudeCodeProjectDir } from './git/context.js';
 export type { GitLogEntry } from './git/context.js';
 
 // Parsing (Tree-sitter)

@@ -13,7 +13,7 @@ import { TreeSitterParser } from './parsing/parser.js';
 import { ChunkStore } from './semantic/chunk-store.js';
 import { SemanticGraph } from './semantic/graph.js';
 import { JsonlParser } from './ingest/jsonl-parser.js';
-import { getCurrentBranch, getCurrentCommit, getChangedFilesSince, getGitLog } from './git/context.js';
+import { getCurrentBranch, getCurrentCommit, getChangedFilesSince, getGitLog, isGitRepo, getTrackedGitFiles, getClaudeCodeProjectDir } from './git/context.js';
 import { getSupportedLanguages } from './parsing/languages.js';
 import { createClaudeCodeHooks } from './hooks/claude-code.js';
 import { createAgentHooks } from './hooks/agents-sdk.js';
@@ -113,7 +113,17 @@ export class Gad {
 
     // Snapshot baseline if requested (default: true)
     if (options?.snapshotBaseline !== false) {
-      gad.snapshotAll(config.trackPatterns);
+      // Use git ls-files if in a git repo and using default patterns (respects .gitignore automatically)
+      const usingDefaultPatterns = !options?.trackPatterns || options.trackPatterns.length === 0 ||
+        (options.trackPatterns.length === 1 && options.trackPatterns[0] === '**/*');
+      if (isGitRepo(repoPath) && usingDefaultPatterns) {
+        const gitFiles = getTrackedGitFiles(repoPath);
+        if (gitFiles.length > 0) {
+          gad.files.snapshotAll(gitFiles.map(f => f), []);  // git already filtered
+        }
+      } else {
+        gad.snapshotAll(config.trackPatterns);
+      }
     }
 
     return gad;
@@ -486,6 +496,86 @@ export class Gad {
   async bootstrap(options?: BootstrapOptions): Promise<BootstrapResult> {
     const { bootstrapSemanticGraph } = await import('./bootstrap.js');
     return bootstrapSemanticGraph(this, options);
+  }
+
+  // Onboarding
+  /**
+   * Full onboarding: snapshot files, import Claude Code sessions, replay git history, parse files.
+   * Call after init() or open() for a comprehensive setup.
+   */
+  async onboard(options?: {
+    importSessions?: boolean;    // default: true
+    replayGitHistory?: boolean;  // default: true
+    gitHistoryLimit?: number;    // default: 50
+    bootstrap?: boolean;         // default: false (costs money)
+    bootstrapModel?: string;     // default: claude-haiku-4-5-20251001
+    onProgress?: (step: string, detail: string) => void;
+  }): Promise<{
+    filesTracked: number;
+    sessionsImported: number;
+    gitVersionsBackfilled: number;
+    chunksCreated: number;
+  }> {
+    const progress = options?.onProgress ?? (() => {});
+    const result = { filesTracked: 0, sessionsImported: 0, gitVersionsBackfilled: 0, chunksCreated: 0 };
+
+    // 1. Count tracked files
+    result.filesTracked = this.getTrackedFiles().length;
+    progress('snapshot', `${result.filesTracked} files tracked`);
+
+    // 2. Import Claude Code sessions
+    if (options?.importSessions !== false) {
+      const projectDir = getClaudeCodeProjectDir(this.repoPath);
+      if (projectDir) {
+        progress('import', `Found Claude Code logs at ${projectDir}`);
+        const sessions = this.importProjectSessions(projectDir);
+        result.sessionsImported = sessions.length;
+        progress('import', `Imported ${sessions.length} sessions`);
+      } else {
+        progress('import', 'No Claude Code sessions found');
+      }
+    }
+
+    // 3. Replay git history
+    if (options?.replayGitHistory !== false) {
+      progress('git', 'Replaying git history...');
+      const count = await this.replayGitHistory({ limit: options?.gitHistoryLimit ?? 50 });
+      result.gitVersionsBackfilled = count;
+      progress('git', `Backfilled ${count} file versions`);
+    }
+
+    // 4. Parse files with tree-sitter
+    progress('parse', 'Parsing files with tree-sitter...');
+    const tracked = this.getTrackedFiles();
+    let parsed = 0;
+    for (const file of tracked) {
+      if (!file.currentHash) continue;
+      const existing = this.getStructures(file.currentHash);
+      if (existing.length > 0) continue;
+      const content = this.getFileContent(file.currentHash);
+      if (!content) continue;
+      const structures = await this.parseFileVersion({
+        filePath: file.path,
+        contentHash: file.currentHash,
+        content,
+      });
+      if (structures.length > 0) parsed++;
+    }
+    progress('parse', `Parsed ${parsed} files`);
+
+    // 5. Bootstrap semantic graph (optional, costs money)
+    if (options?.bootstrap) {
+      progress('bootstrap', 'Running semantic bootstrap agent...');
+      const bootstrapResult = await this.bootstrap({
+        model: options.bootstrapModel ?? 'claude-haiku-4-5-20251001',
+        maxTurns: 15,
+        onProgress: (msg) => progress('bootstrap', msg),
+      });
+      result.chunksCreated = bootstrapResult.chunks.length;
+      progress('bootstrap', `Created ${bootstrapResult.chunks.length} semantic chunks ($${bootstrapResult.cost.toFixed(4)})`);
+    }
+
+    return result;
   }
 
   // Lifecycle
