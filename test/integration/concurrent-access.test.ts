@@ -81,9 +81,10 @@ describe('Concurrent access integration', () => {
     expect(content1).toBe('test data for concurrent blob writes');
     expect(content2).toBe('test data for concurrent blob writes');
 
-    // There should be 3 file_versions (1 from init baseline + 1 from each snapshot call)
+    // With idempotent snapshots, unchanged re-snapshots are deduplicated
+    // Only the baseline version exists since content hasn't changed
     const history = gad1.getFileHistory('data.txt');
-    expect(history).toHaveLength(3);
+    expect(history).toHaveLength(1);
   });
 
   it('should record sessions from both instances without corruption', () => {

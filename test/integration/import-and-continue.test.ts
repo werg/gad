@@ -178,8 +178,9 @@ describe('Import and continue integration', () => {
     expect(history.length).toBeGreaterThanOrEqual(2);
 
     // At least one version should be from the live session
+    // (the first snapshot is deduplicated since content is unchanged from baseline)
     const liveVersions = history.filter((v) => v.sessionId === liveSession.id);
-    expect(liveVersions.length).toBeGreaterThanOrEqual(2);
+    expect(liveVersions.length).toBeGreaterThanOrEqual(1);
   });
 
   it('should handle importing with a parentSessionId', () => {

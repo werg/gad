@@ -28,7 +28,7 @@ describe('JsonlParser', () => {
 
     sessionTracker = new SessionTracker(db);
     toolCallTracker = new ToolCallTracker(db, blobs);
-    parser = new JsonlParser(sessionTracker, toolCallTracker, blobs);
+    parser = new JsonlParser(sessionTracker, toolCallTracker, blobs, db);
   });
 
   afterEach(() => {

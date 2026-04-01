@@ -100,15 +100,14 @@ describe('Multi-session integration', () => {
     gad.snapshotFile('shared.txt', { sessionId: sessionB.id });
 
     const history = gad.getFileHistory('shared.txt');
-    // 1 baseline + 2 from session A + 2 from session B = 5
-    expect(history).toHaveLength(5);
+    // 1 baseline + 1 changed from A + 2 from session B = 4 (unchanged re-snapshot is deduplicated)
+    expect(history).toHaveLength(4);
 
-    // First is the baseline (no session), then two from A, then two from B
+    // First is the baseline (no session), then one from A (changed), then two from B
     expect(history[0].sessionId).toBeNull(); // baseline snapshot
     expect(history[1].sessionId).toBe('sess-hist-a');
-    expect(history[2].sessionId).toBe('sess-hist-a');
+    expect(history[2].sessionId).toBe('sess-hist-b');
     expect(history[3].sessionId).toBe('sess-hist-b');
-    expect(history[4].sessionId).toBe('sess-hist-b');
   });
 
   it('should show latest version in tracked_files after both sessions modify', () => {

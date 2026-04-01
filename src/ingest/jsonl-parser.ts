@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { SessionTracker } from '../tracking/session-tracker.js';
 import { ToolCallTracker } from '../tracking/tool-call-tracker.js';
 import { BlobStore } from '../cas/blob-store.js';
+import { Database } from '../db/database.js';
 import type { Session } from '../types.js';
 
 interface JsonlEntry {
@@ -28,6 +29,7 @@ export class JsonlParser {
     private sessionTracker: SessionTracker,
     private toolCallTracker: ToolCallTracker,
     private blobs: BlobStore,
+    private db: Database,
   ) {}
 
   parseFile(filePath: string): JsonlEntry[] {
@@ -43,6 +45,15 @@ export class JsonlParser {
   }
 
   importSession(filePath: string, opts?: { parentSessionId?: string }): Session {
+    // Check if already imported by looking at session metadata
+    const existing = this.db.query<{ id: string }>(
+      `SELECT id FROM sessions WHERE metadata LIKE ?`,
+      [`%"importedFrom":${JSON.stringify(filePath)}%`],
+    );
+    if (existing.length > 0) {
+      return this.sessionTracker.getSession(existing[0].id)!;
+    }
+
     const entries = this.parseFile(filePath);
     if (entries.length === 0) {
       throw new Error(`No valid entries in ${filePath}`);

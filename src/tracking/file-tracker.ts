@@ -32,24 +32,53 @@ export class FileTracker {
     // 2. Hash and store in blob store
     const contentHash = this.blobs.store(content);
 
-    // 3. Get file stats
-    const stat = statSync(fullPath);
-    const fsMtime = Math.floor(stat.mtimeMs);
-
-    // 4. Resolve git context
+    // 3. Resolve git context (needed for duplicate check)
     const gitBranch =
       opts?.gitBranch ?? getCurrentBranch(this.repoPath) ?? 'unknown';
     const gitCommit =
       opts?.gitCommit ?? getCurrentCommit(this.repoPath) ?? null;
 
-    // 5. Register blob in blobs table
+    // 4. Check if latest version already has this hash — skip if unchanged
+    const existing = this.db.query<{
+      id: number;
+      path: string;
+      content_hash: string;
+      git_branch: string;
+      git_commit: string | null;
+      session_id: string | null;
+      tool_call_id: number | null;
+      recorded_at: string;
+    }>(
+      `SELECT * FROM file_versions WHERE path = ? AND git_branch = ?
+       ORDER BY id DESC LIMIT 1`,
+      [filePath, gitBranch],
+    );
+    if (existing.length > 0 && existing[0].content_hash === contentHash) {
+      // File unchanged — return existing version without creating a duplicate
+      return {
+        id: existing[0].id,
+        path: existing[0].path,
+        contentHash: existing[0].content_hash,
+        gitBranch: existing[0].git_branch,
+        gitCommit: existing[0].git_commit,
+        sessionId: existing[0].session_id,
+        toolCallId: existing[0].tool_call_id,
+        recordedAt: existing[0].recorded_at,
+      };
+    }
+
+    // 5. Get file stats
+    const stat = statSync(fullPath);
+    const fsMtime = Math.floor(stat.mtimeMs);
+
+    // 7. Register blob in blobs table
     const size = Buffer.byteLength(content, 'utf-8');
     this.db.execute(
       'INSERT OR IGNORE INTO blobs (hash, size) VALUES (?, ?)',
       [contentHash, size],
     );
 
-    // 6. Insert file_versions row
+    // 8. Insert file_versions row
     const result = this.db.execute(
       `INSERT INTO file_versions (path, content_hash, git_branch, git_commit, session_id, tool_call_id)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -63,14 +92,14 @@ export class FileTracker {
       ],
     );
 
-    // 7. Upsert tracked_files
+    // 9. Upsert tracked_files
     this.db.execute(
       `INSERT OR REPLACE INTO tracked_files (path, git_branch, current_hash, is_deleted, last_modified, fs_mtime)
        VALUES (?, ?, ?, 0, datetime('now'), ?)`,
       [filePath, gitBranch, contentHash, fsMtime],
     );
 
-    // 8. Read back the file_version row to get recorded_at
+    // 10. Read back the file_version row to get recorded_at
     const rows = this.db.query<{
       id: number;
       path: string;

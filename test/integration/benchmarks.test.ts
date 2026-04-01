@@ -51,7 +51,7 @@ describe('Performance benchmarks', () => {
     const history = ctx.gad.getFileHistory('src/main.ts');
     const elapsed = performance.now() - start;
 
-    expect(history.length).toBe(5002); // baseline + initial snapshot + 5000 versions
+    expect(history.length).toBe(5001); // baseline + 5000 unique versions (unchanged re-snapshot is deduplicated)
     expect(elapsed).toBeLessThan(1000);
     console.log(`  Query 5000 versions: ${elapsed.toFixed(0)}ms`);
   });

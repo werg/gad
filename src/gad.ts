@@ -69,7 +69,7 @@ export class Gad {
     this.parser = new TreeSitterParser(db, blobs);
     this.chunks = new ChunkStore(db, blobs);
     this.semantic = new SemanticGraph(db);
-    this.jsonl = new JsonlParser(this.sessions, this.toolCalls, blobs);
+    this.jsonl = new JsonlParser(this.sessions, this.toolCalls, blobs, db);
   }
 
   // === Static constructors ===
@@ -77,6 +77,12 @@ export class Gad {
   /** Initialize a new gad instance, creating the .gad/ directory, database, and config. */
   static init(repoPath: string, options?: GadInitOptions): Gad {
     const gadDir = join(repoPath, '.gad');
+
+    // If already initialized, open instead of re-creating
+    if (existsSync(join(gadDir, 'gad.db'))) {
+      return Gad.open(repoPath);
+    }
+
     mkdirSync(gadDir, { recursive: true });
 
     const dbPath = join(gadDir, 'gad.db');
@@ -473,6 +479,14 @@ export class Gad {
           });
 
           const hash = this.blobs.store(content);
+
+          // Check if already replayed — skip if a version with same path + content_hash + git_commit exists
+          const existingVersion = this.db.query<{ id: number }>(
+            `SELECT id FROM file_versions WHERE path = ? AND content_hash = ? AND git_commit = ?`,
+            [filePath, hash, entry.hash],
+          );
+          if (existingVersion.length > 0) continue;
+
           // Register blob
           this.db.execute('INSERT OR IGNORE INTO blobs (hash, size) VALUES (?, ?)', [hash, Buffer.byteLength(content)]);
 
