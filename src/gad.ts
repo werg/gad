@@ -1,6 +1,5 @@
 import { mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { setupHooks } from './setup.js';
 import { Database } from './db/database.js';
@@ -535,12 +534,9 @@ export class Gad {
     const progress = options?.onProgress ?? (() => {});
     const result = { filesTracked: 0, sessionsImported: 0, gitVersionsBackfilled: 0, chunksCreated: 0 };
 
-    // 0. Install Claude Code plugin if not present
-    const pluginDir = join(homedir(), '.claude', 'plugins', 'gad');
-    if (!existsSync(join(pluginDir, 'hooks', 'hooks.json'))) {
-      setupHooks();
-      progress('hooks', 'Installed Claude Code hooks and skills plugin');
-    }
+    // 0. Ensure Claude Code plugin symlink is in place
+    setupHooks();
+    progress('hooks', 'Claude Code hooks plugin symlink verified');
 
     // 1. Count tracked files
     result.filesTracked = this.getTrackedFiles().length;
