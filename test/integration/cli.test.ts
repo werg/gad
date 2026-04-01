@@ -93,6 +93,19 @@ describe('gad CLI', () => {
       expect(output).toContain('Plans:');
     });
 
+    it('should show daemon status in gad status output', () => {
+      repo = createTestRepo({
+        'src/app.ts': 'export const app = true;',
+      });
+
+      runCli(`init --repo-path ${repo.path}`);
+      const output = runCli(`status --repo-path ${repo.path}`);
+
+      // Daemon line should be present (showing "not running" since no daemon started)
+      expect(output).toContain('Daemon:');
+      expect(output).toContain('not running');
+    });
+
     it('should fail if gad is not initialized', () => {
       repo = createTestRepo();
 
