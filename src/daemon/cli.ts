@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { resolve, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';

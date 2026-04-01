@@ -10,7 +10,16 @@ export default defineConfig([
     sourcemap: true,
   },
   {
-    entry: { cli: 'src/daemon/cli.ts' },
+    entry: { 'daemon/cli': 'src/daemon/cli.ts' },
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    splitting: false,
+    sourcemap: true,
+    banner: { js: '#!/usr/bin/env node' },
+  },
+  {
+    entry: { cli: 'src/cli.ts' },
     format: ['esm'],
     dts: false,
     clean: false,

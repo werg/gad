@@ -54,7 +54,8 @@ export { ToolCallTracker } from './tracking/tool-call-tracker.js';
 export type { ToolCallHandle } from './tracking/tool-call-tracker.js';
 
 // Git context
-export { getCurrentBranch, getCurrentCommit, isGitRepo, getRepoRoot, getChangedFilesSince } from './git/context.js';
+export { getCurrentBranch, getCurrentCommit, isGitRepo, getRepoRoot, getChangedFilesSince, getGitLog } from './git/context.js';
+export type { GitLogEntry } from './git/context.js';
 
 // Parsing (Tree-sitter)
 export { TreeSitterParser } from './parsing/parser.js';
@@ -72,6 +73,10 @@ export type { ClaudeCodeHooks } from './hooks/claude-code.js';
 // Agents SDK hooks
 export { createAgentHooks } from './hooks/agents-sdk.js';
 export type { AgentHooks, AgentHooksOptions, SDKMessage } from './hooks/agents-sdk.js';
+
+// Bootstrap
+export { bootstrapSemanticGraph, parseChunksFromText } from './bootstrap.js';
+export type { BootstrapOptions, BootstrapResult } from './bootstrap.js';
 
 // Setup
 export { setupHooks } from './setup.js';

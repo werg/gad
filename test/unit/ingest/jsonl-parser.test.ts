@@ -121,15 +121,18 @@ describe('JsonlParser', () => {
       ]);
 
       const session = parser.importSession(filePath);
-      expect(session.id).toBe('session-abc');
+      // Session ID is now a generated UUID, not the JSONL sessionId
+      expect(session.id).toBeDefined();
+      expect(session.id).not.toBe('session-abc');
       expect(session.source).toBe('claude_code');
       expect(session.projectPath).toBe('/home/user/project');
       expect(session.gitBranch).toBe('main');
       expect(session.endedAt).not.toBeNull();
 
-      // Check metadata
+      // Check metadata preserves original Claude Code session ID
       const meta = JSON.parse(session.metadata!);
       expect(meta.importedFrom).toBe(filePath);
+      expect(meta.claudeCodeSessionId).toBe('session-abc');
 
       // Check turns
       const turns = sessionTracker.getTurns(session.id);
@@ -194,6 +197,94 @@ describe('JsonlParser', () => {
 
       const session = parser.importSession(filePath, { parentSessionId: parent.id });
       expect(session.parentSessionId).toBe('parent-session');
+    });
+
+    it('should match tool_result to tool_use and preserve result summary', () => {
+      const filePath = createJsonlFile([
+        makeEntry({
+          uuid: 'u1',
+          type: 'assistant',
+          timestamp: '2025-01-15T10:00:00Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_read1',
+                name: 'Read',
+                input: { file_path: '/tmp/foo.ts' },
+              },
+            ],
+          },
+        }),
+        makeEntry({
+          uuid: 'u2',
+          type: 'user',
+          timestamp: '2025-01-15T10:00:01Z',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_read1',
+                content: 'export const x = 1;',
+              },
+            ],
+          },
+        }),
+      ]);
+
+      const session = parser.importSession(filePath);
+      const toolCalls = toolCallTracker.getToolCalls(session.id);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].toolName).toBe('Read');
+      expect(toolCalls[0].resultSummary).toBe('export const x = 1;');
+      expect(toolCalls[0].completedAt).not.toBeNull();
+      // Tool call should be linked to a turn
+      expect(toolCalls[0].turnId).not.toBeNull();
+    });
+
+    it('should preserve timestamps from JSONL entries', () => {
+      const filePath = createJsonlFile([
+        makeEntry({
+          uuid: 'u1',
+          type: 'assistant',
+          timestamp: '2025-06-15T14:30:00Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_t1',
+                name: 'Bash',
+                input: { command: 'ls' },
+              },
+            ],
+          },
+        }),
+        makeEntry({
+          uuid: 'u2',
+          type: 'user',
+          timestamp: '2025-06-15T14:30:05Z',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_t1',
+                content: 'file1.ts\nfile2.ts',
+              },
+            ],
+          },
+        }),
+      ]);
+
+      const session = parser.importSession(filePath);
+      const toolCalls = toolCallTracker.getToolCalls(session.id);
+      expect(toolCalls).toHaveLength(1);
+      // startedAt should match the JSONL entry timestamp, not wall clock
+      expect(toolCalls[0].startedAt).toBe('2025-06-15T14:30:00Z');
+      expect(toolCalls[0].completedAt).toBe('2025-06-15T14:30:05Z');
     });
 
     it('should handle content blocks with mixed types', () => {

@@ -8,6 +8,8 @@ export interface ToolCallHandle {
     readType?: string;
     filePath?: string;
     contentHash: string;
+    content?: string;
+    size?: number;
     sourceBlobHash?: string;
     startLine?: number;
     endLine?: number;
@@ -25,7 +27,7 @@ export interface ToolCallHandle {
     newString?: string;
     description?: string;
   }): void;
-  complete(resultSummary?: string): void;
+  complete(resultSummary?: string, completedAt?: string): void;
 }
 
 export class ToolCallTracker {
@@ -42,8 +44,9 @@ export class ToolCallTracker {
     isMutation?: boolean;
     gitBranch?: string;
     gitCommit?: string;
+    startedAt?: string;
   }): ToolCallHandle {
-    const now = new Date().toISOString();
+    const now = params.startedAt ?? new Date().toISOString();
     const result = this.db.execute(
       `INSERT INTO tool_calls (session_id, turn_id, tool_name, parameters, is_mutation, started_at, git_branch, git_commit)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -66,10 +69,17 @@ export class ToolCallTracker {
       id: toolCallId,
 
       recordRead(readParams) {
+        // If content is provided, store it in CAS and record accurate size
+        let contentSize = readParams.size ?? 0;
+        if (readParams.content != null) {
+          blobs.store(readParams.content);
+          contentSize = readParams.size ?? Buffer.byteLength(readParams.content, 'utf-8');
+        }
+
         // Ensure the content blob exists in blobs table
         db.execute(
-          `INSERT OR IGNORE INTO blobs (hash, size, created_at) VALUES (?, 0, datetime('now'))`,
-          [readParams.contentHash],
+          `INSERT OR IGNORE INTO blobs (hash, size, created_at) VALUES (?, ?, datetime('now'))`,
+          [readParams.contentHash, contentSize],
         );
         if (readParams.sourceBlobHash) {
           db.execute(
@@ -138,7 +148,26 @@ export class ToolCallTracker {
         const sessionId = tc['session_id'] as string;
 
         // Update or insert tracked_files entry
-        if (mutParams.beforeHash === null) {
+        if (mutParams.renamedFromPath) {
+          // Rename: tombstone the source path and create/update the destination
+          db.execute(
+            `UPDATE tracked_files SET current_hash = NULL, is_deleted = 1, last_modified = datetime('now')
+             WHERE path = ? AND git_branch = ?`,
+            [mutParams.renamedFromPath, gitBranch],
+          );
+          // Record a deletion file_versions entry for the old path
+          db.execute(
+            `INSERT INTO file_versions (path, content_hash, git_branch, session_id, tool_call_id, recorded_at)
+             VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+            [mutParams.renamedFromPath, mutParams.beforeHash ?? mutParams.afterHash, gitBranch, sessionId, toolCallId],
+          );
+          // Create/update the destination path
+          db.execute(
+            `INSERT OR REPLACE INTO tracked_files (path, git_branch, current_hash, is_deleted, last_modified)
+             VALUES (?, ?, ?, 0, datetime('now'))`,
+            [mutParams.filePath, gitBranch, mutParams.afterHash],
+          );
+        } else if (mutParams.beforeHash === null) {
           // New file creation - insert tracked_files entry
           db.execute(
             `INSERT OR REPLACE INTO tracked_files (path, git_branch, current_hash, is_deleted, last_modified)
@@ -165,11 +194,11 @@ export class ToolCallTracker {
         }
       },
 
-      complete(resultSummary?: string) {
-        const completedAt = new Date().toISOString();
+      complete(resultSummary?: string, completedAt?: string) {
+        const ts = completedAt ?? new Date().toISOString();
         db.execute(
           `UPDATE tool_calls SET completed_at = ?, result_summary = ? WHERE id = ?`,
-          [completedAt, resultSummary ?? null, toolCallId],
+          [ts, resultSummary ?? null, toolCallId],
         );
       },
     };

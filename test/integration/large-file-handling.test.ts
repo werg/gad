@@ -51,26 +51,28 @@ describe('Large file handling integration', () => {
 
     const session = gad.createSession({ source: 'scale-test' });
 
-    // Snapshot 100 different versions
+    // Baseline snapshot already happened during init, so we have 1 version already.
+    // Snapshot 100 different versions on top of the baseline.
     for (let i = 0; i < 100; i++) {
       writeFileSync(join(repoPath, 'many-versions.txt'), `version ${i}`);
       gad.snapshotFile('many-versions.txt', { sessionId: session.id });
     }
 
     const history = gad.getFileHistory('many-versions.txt');
-    expect(history).toHaveLength(100);
+    // 1 baseline + 100 loop snapshots = 101
+    expect(history).toHaveLength(101);
 
-    // Verify first and last
+    // First version is the baseline snapshot (same as version 0)
     const firstContent = gad.getFileContent(history[0].contentHash);
     expect(firstContent).toBe('version 0');
 
-    const lastContent = gad.getFileContent(history[99].contentHash);
+    const lastContent = gad.getFileContent(history[100].contentHash);
     expect(lastContent).toBe('version 99');
 
     // Verify tracked_files points to the latest
     const tracked = gad.getTrackedFile('many-versions.txt');
     expect(tracked).not.toBeNull();
-    expect(tracked!.currentHash).toBe(history[99].contentHash);
+    expect(tracked!.currentHash).toBe(history[100].contentHash);
   });
 
   it('should handle many blob writes efficiently with deduplication', () => {
@@ -89,9 +91,9 @@ describe('Large file handling integration', () => {
     // All 50 snapshots should produce the same hash
     expect(hashes.size).toBe(1);
 
-    // But there should be 50 file_versions rows
+    // 1 baseline + 50 loop snapshots = 51 file_versions rows
     const history = gad.getFileHistory('dedup.txt');
-    expect(history).toHaveLength(50);
+    expect(history).toHaveLength(51);
 
     // Only 1 blob in the blobs table for this hash
     const [hash] = hashes;

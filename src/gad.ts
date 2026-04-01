@@ -1,5 +1,6 @@
 import { mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execSync } from 'node:child_process';
 import { Database } from './db/database.js';
 import { BlobStore } from './cas/blob-store.js';
 import { MigrationRunner } from './db/migrations.js';
@@ -12,7 +13,7 @@ import { TreeSitterParser } from './parsing/parser.js';
 import { ChunkStore } from './semantic/chunk-store.js';
 import { SemanticGraph } from './semantic/graph.js';
 import { JsonlParser } from './ingest/jsonl-parser.js';
-import { getCurrentBranch, getCurrentCommit, getChangedFilesSince } from './git/context.js';
+import { getCurrentBranch, getCurrentCommit, getChangedFilesSince, getGitLog } from './git/context.js';
 import { getSupportedLanguages } from './parsing/languages.js';
 import { createClaudeCodeHooks } from './hooks/claude-code.js';
 import { createAgentHooks } from './hooks/agents-sdk.js';
@@ -34,6 +35,7 @@ import type { ToolCallHandle } from './tracking/tool-call-tracker.js';
 import type { ClaudeCodeHooks } from './hooks/claude-code.js';
 import type { AgentHooks, AgentHooksOptions } from './hooks/agents-sdk.js';
 import type { ExecuteResult } from './db/database.js';
+import type { BootstrapOptions, BootstrapResult } from './bootstrap.js';
 
 export class Gad {
   readonly blobs: BlobStore;
@@ -111,8 +113,7 @@ export class Gad {
 
     // Snapshot baseline if requested (default: true)
     if (options?.snapshotBaseline !== false) {
-      // This is a simplified baseline - just the config itself
-      // Full baseline with glob matching would be done by the caller
+      gad.snapshotAll(config.trackPatterns);
     }
 
     return gad;
@@ -441,6 +442,50 @@ export class Gad {
       gitBranch: this.getCurrentBranch() ?? undefined,
       options: opts,
     });
+  }
+
+  // Git history replay
+  /** Replay git history to backfill file versions from past commits. */
+  async replayGitHistory(opts?: { limit?: number; since?: string }): Promise<number> {
+    const log = getGitLog(this.repoPath, opts);
+    let count = 0;
+
+    for (const entry of log.reverse()) { // oldest first
+      for (const filePath of entry.files) {
+        try {
+          // Get file content at that commit
+          const content = execSync(`git show ${entry.hash}:${filePath}`, {
+            cwd: this.repoPath,
+            encoding: 'utf-8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+
+          const hash = this.blobs.store(content);
+          // Register blob
+          this.db.execute('INSERT OR IGNORE INTO blobs (hash, size) VALUES (?, ?)', [hash, Buffer.byteLength(content)]);
+
+          // Insert file version
+          const branch = this.getCurrentBranch() ?? 'unknown';
+          this.db.execute(
+            `INSERT INTO file_versions (path, content_hash, git_branch, git_commit, recorded_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [filePath, hash, branch, entry.hash, entry.date],
+          );
+          count++;
+        } catch {
+          // File might not exist at that commit (deleted, binary, etc.)
+        }
+      }
+    }
+
+    return count;
+  }
+
+  // Bootstrap
+  /** Run an agent to analyze the project and bootstrap the semantic graph with goals, constraints, facts, and decisions. */
+  async bootstrap(options?: BootstrapOptions): Promise<BootstrapResult> {
+    const { bootstrapSemanticGraph } = await import('./bootstrap.js');
+    return bootstrapSemanticGraph(this, options);
   }
 
   // Lifecycle

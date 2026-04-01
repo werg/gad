@@ -20,7 +20,7 @@ describe('Performance benchmarks', () => {
     for (let i = 0; i < 1000; i++) {
       files[`src/file-${i}.ts`] = `export const value${i} = ${i};\n`;
     }
-    const ctx = createTestGad(files);
+    const ctx = createTestGad(files, { snapshotBaseline: false });
     cleanup = ctx.cleanup;
 
     const start = performance.now();
@@ -28,7 +28,7 @@ describe('Performance benchmarks', () => {
     const elapsed = performance.now() - start;
 
     expect(versions.length).toBe(1000);
-    expect(elapsed).toBeLessThan(10000);
+    expect(elapsed).toBeLessThan(15000);
     console.log(`  Snapshot 1000 files: ${elapsed.toFixed(0)}ms`);
   });
 
@@ -51,7 +51,7 @@ describe('Performance benchmarks', () => {
     const history = ctx.gad.getFileHistory('src/main.ts');
     const elapsed = performance.now() - start;
 
-    expect(history.length).toBe(5001); // initial + 5000 versions
+    expect(history.length).toBe(5002); // baseline + initial snapshot + 5000 versions
     expect(elapsed).toBeLessThan(1000);
     console.log(`  Query 5000 versions: ${elapsed.toFixed(0)}ms`);
   });

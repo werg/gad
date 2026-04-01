@@ -168,18 +168,24 @@ describe('SemanticGraph', () => {
 
       const result = graph.walkDependencies(chunkA.contentHash);
 
-      // Should discover chunkB through the shared target
-      expect(result.nodes.size).toBe(2);
+      // Should discover chunkB through the shared target, plus the target node itself
+      expect(result.nodes.size).toBe(3);
       expect(result.nodes.has(chunkA.contentHash)).toBe(true);
       expect(result.nodes.has(chunkB.contentHash)).toBe(true);
+      expect(result.nodes.has('file:shared-file')).toBe(true);
 
-      // Should have an edge from chunkA to the target
+      // Target node should have type metadata
+      const targetNode = result.nodes.get('file:shared-file') as any;
+      expect(targetNode.type).toBe('file');
+      expect(targetNode.hash).toBe('shared-file');
+
+      // Should have an edge from chunkA to the target (using type:hash key)
       expect(result.edges.length).toBeGreaterThanOrEqual(1);
       const edgeFromA = result.edges.find(
         (e) => e.from === chunkA.contentHash,
       );
       expect(edgeFromA).toBeTruthy();
-      expect(edgeFromA!.to).toBe('shared-file');
+      expect(edgeFromA!.to).toBe('file:shared-file');
       expect(edgeFromA!.relationType).toBe('file');
     });
 
@@ -197,12 +203,13 @@ describe('SemanticGraph', () => {
       graph.relateChunk(chunkC.contentHash, 'file', 'target3');
       graph.relateChunk(chunkD.contentHash, 'file', 'target3');
 
-      // maxDepth=1: should find A and B but not C and D
+      // maxDepth=1: should find A and B (chunks) plus target1 (target node), but not C and D
       const shallow = graph.walkDependencies(chunkA.contentHash, {
         maxDepth: 1,
       });
       expect(shallow.nodes.has(chunkA.contentHash)).toBe(true);
       expect(shallow.nodes.has(chunkB.contentHash)).toBe(true);
+      expect(shallow.nodes.has('file:target1')).toBe(true);
       expect(shallow.nodes.has(chunkC.contentHash)).toBe(false);
       expect(shallow.nodes.has(chunkD.contentHash)).toBe(false);
     });
@@ -220,9 +227,12 @@ describe('SemanticGraph', () => {
       // Should not infinite loop
       const result = graph.walkDependencies(chunkA.contentHash);
 
-      expect(result.nodes.size).toBe(2);
+      // 2 chunk nodes + 2 target nodes
+      expect(result.nodes.size).toBe(4);
       expect(result.nodes.has(chunkA.contentHash)).toBe(true);
       expect(result.nodes.has(chunkB.contentHash)).toBe(true);
+      expect(result.nodes.has('file:target1')).toBe(true);
+      expect(result.nodes.has('file:target2')).toBe(true);
     });
 
     it('returns empty graph for non-existent hash', () => {
@@ -250,6 +260,9 @@ describe('SemanticGraph', () => {
       );
       expect(fileEdges.length).toBeGreaterThanOrEqual(1);
       expect(funcEdges.length).toBe(0);
+
+      // Target node for file should be materialized
+      expect(result.nodes.has('file:filehash')).toBe(true);
 
       // 'other' chunk only connects via 'function', so should not be found
       expect(result.nodes.has(other.contentHash)).toBe(false);

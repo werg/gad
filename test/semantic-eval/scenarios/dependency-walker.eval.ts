@@ -38,8 +38,8 @@ describe('Dependency Graph Traversal', () => {
     expect(graph.edges.length).toBe(2);
 
     const edgeTargets = graph.edges.map((e) => e.to);
-    expect(edgeTargets).toContain(appSnapshot.contentHash);
-    expect(edgeTargets).toContain(dbSnapshot.contentHash);
+    expect(edgeTargets).toContain(`blob:${appSnapshot.contentHash}`);
+    expect(edgeTargets).toContain(`blob:${dbSnapshot.contentHash}`);
   });
 
   it('discovers cross-linked chunks through shared targets', () => {

@@ -1,0 +1,279 @@
+import { resolve, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { Gad } from './gad.js';
+import { getRepoRoot } from './git/context.js';
+import { setupHooks } from './setup.js';
+
+const args = process.argv.slice(2);
+const command = args[0];
+
+// Flags that take a value argument (must be listed here to avoid their values leaking into positional args)
+const valuedFlags = ['--repo-path', '--model', '--max-turns', '--limit', '--since'];
+
+function resolveRepoPath(): string {
+  const flagIdx = args.indexOf('--repo-path');
+  if (flagIdx !== -1 && args[flagIdx + 1]) return resolve(args[flagIdx + 1]);
+  return getRepoRoot(process.cwd()) ?? process.cwd();
+}
+
+/** Get positional args, stripping out the command name and all flags (including their values). */
+function getPositionalArgs(commandName: string): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === commandName) continue;
+    if (a.startsWith('-')) {
+      // If this flag takes a value, skip the next arg too
+      if (valuedFlags.includes(a) && args[i + 1]) i++;
+      continue;
+    }
+    result.push(a);
+  }
+  return result;
+}
+
+async function main() {
+  switch (command) {
+    case 'init': {
+      const repoPath = resolveRepoPath();
+      const noSnapshot = args.includes('--no-snapshot');
+      const patterns = getPositionalArgs('init');
+
+      console.log(`Initializing gad in ${repoPath}...`);
+      const gad = Gad.init(repoPath, {
+        snapshotBaseline: !noSnapshot,
+        trackPatterns: patterns.length > 0 ? patterns : undefined,
+      });
+
+      const tracked = gad.getTrackedFiles();
+      console.log(`  Database: ${join(repoPath, '.gad', 'gad.db')}`);
+      console.log(`  Tracked files: ${tracked.length}`);
+
+      gad.close();
+      console.log('Done.');
+      break;
+    }
+
+    case 'status': {
+      const repoPath = resolveRepoPath();
+      const gadDir = join(repoPath, '.gad');
+      if (!existsSync(gadDir)) {
+        console.log('gad not initialized. Run: gad init');
+        process.exit(1);
+      }
+
+      const gad = Gad.open(repoPath);
+
+      const tracked = gad.getTrackedFiles();
+      const sessions = gad.sessions.getSessions();
+      const chunks = gad.getActiveChunks();
+      const branch = gad.getCurrentBranch() ?? '(not a git repo)';
+
+      // Count tool calls
+      const toolCallCount = gad.query<{ count: number }>('SELECT COUNT(*) as count FROM tool_calls')[0]?.count ?? 0;
+      // Count file versions
+      const versionCount = gad.query<{ count: number }>('SELECT COUNT(*) as count FROM file_versions')[0]?.count ?? 0;
+      // Count parsed structures
+      const structCount = gad.query<{ count: number }>('SELECT COUNT(*) as count FROM parsed_structures')[0]?.count ?? 0;
+      // Count plans
+      const planCount = gad.query<{ count: number }>('SELECT COUNT(*) as count FROM plans')[0]?.count ?? 0;
+
+      console.log(`gad status for ${repoPath}`);
+      console.log(`  Branch: ${branch}`);
+      console.log(`  Tracked files: ${tracked.length}`);
+      console.log(`  File versions: ${versionCount}`);
+      console.log(`  Sessions: ${sessions.length}`);
+      console.log(`  Tool calls: ${toolCallCount}`);
+      console.log(`  Parsed structures: ${structCount}`);
+      console.log(`  Active semantic chunks: ${chunks.length}`);
+      console.log(`  Plans: ${planCount}`);
+
+      gad.close();
+      break;
+    }
+
+    case 'snapshot': {
+      const repoPath = resolveRepoPath();
+      const gad = Gad.open(repoPath);
+      const patterns = getPositionalArgs('snapshot');
+      const usePatterns = patterns.length > 0 ? patterns : gad.getConfig().trackPatterns;
+
+      console.log(`Snapshotting files matching: ${usePatterns.join(', ')}...`);
+      const versions = gad.snapshotAll(usePatterns);
+      console.log(`  Snapshotted ${versions.length} files.`);
+
+      gad.close();
+      break;
+    }
+
+    case 'parse': {
+      const repoPath = resolveRepoPath();
+      const gad = Gad.open(repoPath);
+
+      // Parse all tracked files that haven't been parsed yet
+      const tracked = gad.getTrackedFiles();
+      let parsed = 0;
+      let skipped = 0;
+
+      console.log(`Parsing ${tracked.length} tracked files with tree-sitter...`);
+      for (const file of tracked) {
+        if (!file.currentHash) { skipped++; continue; }
+
+        // Check if already parsed
+        const existing = gad.getStructures(file.currentHash);
+        if (existing.length > 0) { skipped++; continue; }
+
+        const content = gad.getFileContent(file.currentHash);
+        if (!content) { skipped++; continue; }
+
+        const structures = await gad.parseFileVersion({
+          filePath: file.path,
+          contentHash: file.currentHash,
+          content,
+        });
+
+        if (structures.length > 0) parsed++;
+        else skipped++;
+      }
+
+      console.log(`  Parsed: ${parsed} files`);
+      console.log(`  Skipped: ${skipped} (already parsed, no grammar, or binary)`);
+
+      gad.close();
+      break;
+    }
+
+    case 'import': {
+      const repoPath = resolveRepoPath();
+      const gad = Gad.open(repoPath);
+
+      // Determine what to import
+      const subcommand = args[1];
+
+      if (subcommand === 'sessions' || !subcommand) {
+        // Auto-detect Claude Code project dir
+        const home = process.env.HOME || '';
+        const projectKey = repoPath.replace(/\//g, '-').replace(/^-/, '');
+        const claudeProjectDir = join(home, '.claude', 'projects', projectKey);
+
+        if (existsSync(claudeProjectDir)) {
+          console.log(`Importing sessions from ${claudeProjectDir}...`);
+          const sessions = gad.importProjectSessions(claudeProjectDir);
+          console.log(`  Imported ${sessions.length} sessions.`);
+        } else {
+          console.log(`No Claude Code project found at ${claudeProjectDir}`);
+          console.log(`  Looked for: ${claudeProjectDir}`);
+        }
+      } else {
+        console.error(`Unknown import subcommand: ${subcommand}`);
+        console.error('Usage: gad import [sessions]');
+        process.exit(1);
+      }
+
+      gad.close();
+      break;
+    }
+
+    case 'bootstrap': {
+      const repoPath = resolveRepoPath();
+      const gadDir = join(repoPath, '.gad');
+      if (!existsSync(gadDir)) {
+        console.log('gad not initialized. Run: gad init');
+        process.exit(1);
+      }
+
+      const gad = Gad.open(repoPath);
+
+      // Parse optional flags
+      const modelIdx = args.indexOf('--model');
+      const model = modelIdx !== -1 && args[modelIdx + 1] ? args[modelIdx + 1] : undefined;
+      const turnsIdx = args.indexOf('--max-turns');
+      const maxTurns = turnsIdx !== -1 && args[turnsIdx + 1] ? parseInt(args[turnsIdx + 1], 10) : undefined;
+      const additionalFiles = getPositionalArgs('bootstrap');
+
+      console.log('Running semantic bootstrap agent...');
+      try {
+        const result = await gad.bootstrap({
+          model,
+          maxTurns,
+          additionalFiles: additionalFiles.length > 0 ? additionalFiles : undefined,
+          onProgress: (msg) => console.log(`  ${msg}`),
+        });
+
+        console.log(`  Chunks created: ${result.chunks.length}`);
+        console.log(`  Files analyzed: ${result.filesAnalyzed}`);
+        console.log(`  Cost: $${result.cost.toFixed(4)}`);
+        console.log('Done.');
+      } catch (err) {
+        console.error('Bootstrap failed:', err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
+
+      gad.close();
+      break;
+    }
+
+    case 'query': {
+      const repoPath = resolveRepoPath();
+      const gad = Gad.open(repoPath);
+
+      // Join positional args as SQL (excludes flags like --repo-path)
+      const sql = getPositionalArgs('query').join(' ');
+      if (!sql) {
+        console.error('Usage: gad query "SELECT * FROM sessions"');
+        process.exit(1);
+      }
+
+      try {
+        const rows = gad.query(sql);
+        console.log(JSON.stringify(rows, null, 2));
+      } catch (err) {
+        console.error('Query error:', err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
+
+      gad.close();
+      break;
+    }
+
+    case 'setup-hooks': {
+      console.log('Setting up Claude Code hooks...');
+      const pluginDir = setupHooks();
+      console.log(`  Plugin installed at: ${pluginDir}`);
+      console.log('  Claude Code will now track tool calls via gad.');
+      break;
+    }
+
+    case 'help':
+    default: {
+      console.log(`gad -- track agentic file modifications
+
+Commands:
+  gad init [patterns...]       Initialize gad in current repo (snapshots all files)
+    --no-snapshot              Skip initial file snapshot
+    --repo-path <path>         Override repo path
+
+  gad status                   Show tracking status
+  gad snapshot [patterns...]   Snapshot files matching patterns
+  gad parse                    Parse tracked files with tree-sitter
+
+  gad import sessions          Import Claude Code session logs
+
+  gad bootstrap [files...]     Run an agent to bootstrap the semantic graph
+    --model <model>            Model to use (default: claude-haiku-4-5-20251001)
+    --max-turns <n>            Max agent turns (default: 15)
+
+  gad query "SQL"              Run a read-only SQL query
+  gad setup-hooks              Install Claude Code plugin hooks
+  gad help                     Show this help
+`);
+      if (command && command !== 'help') process.exit(1);
+      break;
+    }
+  }
+}
+
+main().catch(err => {
+  console.error(err.message);
+  process.exit(1);
+});

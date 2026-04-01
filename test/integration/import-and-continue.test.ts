@@ -104,16 +104,21 @@ describe('Import and continue integration', () => {
 
     // Import the JSONL session
     const importedSession = gad.importSessionFromLog(jsonlPath);
-    expect(importedSession.id).toBe(importedSessionId);
+    // Session ID is now a generated UUID, not the JSONL sessionId
+    expect(importedSession.id).toBeDefined();
     expect(importedSession.source).toBe('claude_code');
     expect(importedSession.endedAt).not.toBeNull(); // importSession calls endSession
 
+    // Metadata should store the original Claude Code session ID
+    const meta = JSON.parse(importedSession.metadata!);
+    expect(meta.claudeCodeSessionId).toBe(importedSessionId);
+
     // Verify imported turns
-    const importedTurns = gad.sessions.getTurns(importedSessionId);
+    const importedTurns = gad.sessions.getTurns(importedSession.id);
     expect(importedTurns).toHaveLength(4);
 
     // Verify imported tool calls (2 tool_use blocks)
-    const importedToolCalls = gad.toolCalls.getToolCalls(importedSessionId);
+    const importedToolCalls = gad.toolCalls.getToolCalls(importedSession.id);
     expect(importedToolCalls).toHaveLength(2);
     expect(importedToolCalls[0].toolName).toBe('Read');
     expect(importedToolCalls[1].toolName).toBe('Edit');
@@ -144,7 +149,7 @@ describe('Import and continue integration', () => {
     const allSessions = gad.sessions.getSessions();
     expect(allSessions).toHaveLength(2);
     const sessionIds = allSessions.map((s) => s.id);
-    expect(sessionIds).toContain(importedSessionId);
+    expect(sessionIds).toContain(importedSession.id);
     expect(sessionIds).toContain(liveSession.id);
   });
 

@@ -145,10 +145,19 @@ export class SemanticGraph {
       );
 
       for (const rel of relations) {
+        // Materialize the target node so edge endpoints are never dangling
+        const targetKey = `${rel.target_type}:${rel.target_hash}`;
+        if (!nodes.has(targetKey)) {
+          nodes.set(targetKey, {
+            type: rel.target_type,
+            hash: rel.target_hash,
+          });
+        }
+
         // Record the edge from chunk to target
         edges.push({
           from: currentHash,
-          to: rel.target_hash,
+          to: targetKey,
           relationType: rel.target_type,
         });
 

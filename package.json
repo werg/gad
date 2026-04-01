@@ -13,7 +13,8 @@
     }
   },
   "bin": {
-    "gad-daemon": "./dist/cli.js"
+    "gad": "./dist/cli.js",
+    "gad-daemon": "./dist/daemon/cli.js"
   },
   "scripts": {
     "build": "tsup",

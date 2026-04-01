@@ -235,22 +235,45 @@ export function getChangeContext(
     [toolCallId],
   );
 
-  // Get related chunks (chunks related to the mutated file's content hashes)
+  // Get related chunks (chunks related to the mutated file's content hashes
+  // via any target type — blob, parsed_structure, etc.)
   let relatedChunks: SemanticChunk[] = [];
   if (mutation) {
     const hashes = [mutation.beforeHash, mutation.afterHash].filter(Boolean);
     if (hashes.length > 0) {
       const placeholders = hashes.map(() => '?').join(',');
+      // Direct blob relations
       const chunks = db.query<any>(
         `
         SELECT DISTINCT sc.* FROM semantic_chunks sc
         JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-        WHERE sr.target_type = 'blob' AND sr.target_hash IN (${placeholders})
+        WHERE sr.target_hash IN (${placeholders})
           AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
         `,
         hashes,
       );
       relatedChunks = chunks.map(mapSemanticChunk);
+
+      // Also find chunks related via parsed structures derived from these file hashes
+      const structChunks = db.query<any>(
+        `
+        SELECT DISTINCT sc.* FROM semantic_chunks sc
+        JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
+        JOIN parsed_structures ps ON sr.target_hash = ps.content_hash
+          AND sr.target_type = 'parsed_structure'
+        WHERE ps.file_content_hash IN (${placeholders})
+          AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+        `,
+        hashes,
+      );
+      const existingHashes = new Set(relatedChunks.map(c => c.contentHash));
+      for (const row of structChunks) {
+        const chunk = mapSemanticChunk(row);
+        if (!existingHashes.has(chunk.contentHash)) {
+          relatedChunks.push(chunk);
+          existingHashes.add(chunk.contentHash);
+        }
+      }
     }
   }
 
@@ -393,14 +416,29 @@ export function getRelatedChunks(
     params.push(opts.branch);
   }
 
+  // Find chunks related via any target type (blob, parsed_structure, etc.)
+  // whose target_hash matches a file version content_hash directly,
+  // or a parsed structure derived from a file version.
   let sql = `
     SELECT DISTINCT sc.* FROM semantic_chunks sc
     JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-    WHERE sr.target_type = 'blob'
-      AND sr.target_hash IN (
+    WHERE (
+      sr.target_hash IN (
         SELECT content_hash FROM file_versions ${fvWhere}
       )
+      OR (
+        sr.target_type = 'parsed_structure'
+        AND sr.target_hash IN (
+          SELECT ps.content_hash FROM parsed_structures ps
+          WHERE ps.file_content_hash IN (
+            SELECT content_hash FROM file_versions ${fvWhere}
+          )
+        )
+      )
+    )
   `;
+  // Duplicate params for the second subquery
+  params.push(...params.slice(0));
 
   if (!opts?.includeSuperseded) {
     sql += ' AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)';
