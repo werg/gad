@@ -5,3 +5,4 @@ node_modules
 *.db-wal
 *.db-shm
 grammars/*.wasm
+.claude/settings.local.json

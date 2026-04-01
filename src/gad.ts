@@ -534,9 +534,19 @@ export class Gad {
     const progress = options?.onProgress ?? (() => {});
     const result = { filesTracked: 0, sessionsImported: 0, gitVersionsBackfilled: 0, chunksCreated: 0 };
 
-    // 0. Ensure Claude Code plugin symlink is in place
-    setupHooks();
-    progress('hooks', 'Claude Code hooks plugin symlink verified');
+    // 0. Ensure Claude Code hooks are in place
+    const hookResult = setupHooks({ projectPath: this.repoPath });
+    if (hookResult.hooksInstalled) {
+      progress('hooks', `Hooks installed in ${hookResult.settingsPath}`);
+    } else {
+      progress('hooks', `Hooks already configured in ${hookResult.settingsPath}`);
+    }
+    if (hookResult.claudeMdUpdated) {
+      progress('hooks', `gad context added to .claude/CLAUDE.md`);
+    }
+    for (const w of hookResult.warnings) {
+      progress('hooks', `WARNING: ${w}`);
+    }
 
     // 1. Count tracked files
     result.filesTracked = this.getTrackedFiles().length;

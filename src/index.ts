@@ -80,6 +80,7 @@ export type { BootstrapOptions, BootstrapResult } from './bootstrap.js';
 
 // Setup
 export { setupHooks } from './setup.js';
+export type { SetupResult } from './setup.js';
 
 // Daemon
 export { DaemonServer } from './daemon/server.js';

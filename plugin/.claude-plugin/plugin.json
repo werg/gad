@@ -1,0 +1,5 @@
+{
+  "name": "gad",
+  "description": "Track agentic file modifications with content-addressed storage, tree-sitter parsing, and semantic dependency graphs",
+  "version": "0.1.0"
+}

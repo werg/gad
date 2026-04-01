@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, lstatSync, symlinkSync, writeFileSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setupHooks } from '../../src/setup.js';
@@ -18,92 +18,222 @@ describe('setupHooks', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('should create a symlink to the plugin directory', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
-    const result = setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
+  // --- Settings / hooks tests ---
 
-    expect(result).toBe(pluginDir);
+  it('should create .claude/settings.local.json with hooks in the project', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
 
-    // Verify it's a symlink
-    const stat = lstatSync(pluginDir);
-    expect(stat.isSymbolicLink()).toBe(true);
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
-    // Verify the symlink points to the right place
-    const target = readlinkSync(pluginDir);
-    expect(resolve(target)).toBe(resolve(join(GAD_REPO_ROOT, 'plugin')));
+    expect(result.settingsPath).toBe(join(projectPath, '.claude', 'settings.local.json'));
+    expect(existsSync(result.settingsPath)).toBe(true);
+
+    const settings = JSON.parse(readFileSync(result.settingsPath, 'utf-8'));
+    expect(settings.hooks).toBeDefined();
+    expect(settings.hooks.PreToolUse).toHaveLength(1);
+    expect(settings.hooks.PostToolUse).toHaveLength(1);
   });
 
-  it('should make plugin contents accessible through the symlink', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
-    setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
+  it('should use PATH-based gad-daemon hook commands (not absolute paths)', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
 
-    expect(existsSync(join(pluginDir, 'hooks', 'hooks.json'))).toBe(true);
-    expect(existsSync(join(pluginDir, 'hooks', 'hook.mjs'))).toBe(true);
-    expect(existsSync(join(pluginDir, 'skills', 'gad-context', 'SKILL.md'))).toBe(true);
-    expect(existsSync(join(pluginDir, 'commands', 'gad-status.md'))).toBe(true);
-    expect(existsSync(join(pluginDir, 'commands', 'gad-history.md'))).toBe(true);
-    expect(existsSync(join(pluginDir, 'commands', 'gad-context.md'))).toBe(true);
+    setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    const settings = JSON.parse(readFileSync(join(projectPath, '.claude', 'settings.local.json'), 'utf-8'));
+
+    const preCommand = settings.hooks.PreToolUse[0].hooks[0].command;
+    expect(preCommand).toBe('gad-daemon hook pre');
+
+    const postCommand = settings.hooks.PostToolUse[0].hooks[0].command;
+    expect(postCommand).toBe('gad-daemon hook post');
   });
 
-  it('should be idempotent (calling twice is a no-op)', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
+  it('should set correct matcher and timeout on hooks', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
 
-    const result1 = setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
-    const result2 = setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
+    setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
-    expect(result1).toBe(pluginDir);
-    expect(result2).toBe(pluginDir);
+    const settings = JSON.parse(readFileSync(join(projectPath, '.claude', 'settings.local.json'), 'utf-8'));
 
-    // Still a symlink pointing to the right place
-    const stat = lstatSync(pluginDir);
-    expect(stat.isSymbolicLink()).toBe(true);
-    const target = readlinkSync(pluginDir);
-    expect(resolve(target)).toBe(resolve(join(GAD_REPO_ROOT, 'plugin')));
+    expect(settings.hooks.PreToolUse[0].matcher).toBe('Edit|Write|Read|Bash|Grep|Glob|Agent');
+    expect(settings.hooks.PreToolUse[0].hooks[0].type).toBe('command');
+    expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(30);
+    expect(settings.hooks.PostToolUse[0].hooks[0].type).toBe('command');
+    expect(settings.hooks.PostToolUse[0].hooks[0].timeout).toBe(30);
   });
 
-  it('should replace a regular directory with a symlink', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
+  it('should preserve existing settings when adding hooks', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    const claudeDir = join(projectPath, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
 
-    // Create a regular directory with some content (simulating old embedded plugin)
-    mkdirSync(join(pluginDir, 'hooks'), { recursive: true });
-    writeFileSync(join(pluginDir, 'hooks', 'hooks.json'), '{"old": true}');
+    // Write existing settings
+    writeFileSync(join(claudeDir, 'settings.local.json'), JSON.stringify({
+      customSetting: 'preserved',
+      hooks: {
+        PreToolUse: [{
+          matcher: 'Bash',
+          hooks: [{ type: 'command', command: 'echo existing', timeout: 10 }],
+        }],
+      },
+    }, null, 2));
 
-    // Verify it's a regular directory
-    expect(lstatSync(pluginDir).isDirectory()).toBe(true);
-    expect(lstatSync(pluginDir).isSymbolicLink()).toBe(false);
+    setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
-    // setupHooks should replace it with a symlink
-    setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
+    const settings = JSON.parse(readFileSync(join(claudeDir, 'settings.local.json'), 'utf-8'));
 
-    const stat = lstatSync(pluginDir);
-    expect(stat.isSymbolicLink()).toBe(true);
-    const target = readlinkSync(pluginDir);
-    expect(resolve(target)).toBe(resolve(join(GAD_REPO_ROOT, 'plugin')));
+    // Custom setting should be preserved
+    expect(settings.customSetting).toBe('preserved');
+
+    // Existing hook should still be there, plus the new gad hook
+    expect(settings.hooks.PreToolUse).toHaveLength(2);
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe('echo existing');
+    expect(settings.hooks.PreToolUse[1].hooks[0].command).toBe('gad-daemon hook pre');
   });
 
-  it('should replace a wrong-target symlink', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
-    const wrongTarget = join(tmpDir, 'wrong-target');
+  it('should be idempotent (calling twice does not duplicate hooks)', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
 
-    // Create a directory for the wrong target
-    mkdirSync(wrongTarget, { recursive: true });
+    const result1 = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+    const result2 = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
-    // Create parent for the symlink
-    mkdirSync(join(pluginDir, '..'), { recursive: true });
+    expect(result1.settingsPath).toBe(result2.settingsPath);
 
-    // Create a symlink pointing to the wrong target
-    symlinkSync(wrongTarget, pluginDir);
-    expect(lstatSync(pluginDir).isSymbolicLink()).toBe(true);
-    expect(resolve(readlinkSync(pluginDir))).toBe(resolve(wrongTarget));
+    // First call installs, second does not
+    expect(result1.hooksInstalled).toBe(true);
+    expect(result2.hooksInstalled).toBe(false);
 
-    // setupHooks should replace it
-    setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
-
-    const stat = lstatSync(pluginDir);
-    expect(stat.isSymbolicLink()).toBe(true);
-    const target = readlinkSync(pluginDir);
-    expect(resolve(target)).toBe(resolve(join(GAD_REPO_ROOT, 'plugin')));
+    const settings = JSON.parse(readFileSync(result1.settingsPath, 'utf-8'));
+    expect(settings.hooks.PreToolUse).toHaveLength(1);
+    expect(settings.hooks.PostToolUse).toHaveLength(1);
   });
+
+  it('should install hooks in the specified projectPath, not the gad repo', () => {
+    const projectA = join(tmpDir, 'project-a');
+    const projectB = join(tmpDir, 'project-b');
+    mkdirSync(projectA, { recursive: true });
+    mkdirSync(projectB, { recursive: true });
+
+    const resultA = setupHooks({ projectPath: projectA, gadRepoRoot: GAD_REPO_ROOT });
+    const resultB = setupHooks({ projectPath: projectB, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(resultA.settingsPath).toBe(join(projectA, '.claude', 'settings.local.json'));
+    expect(resultB.settingsPath).toBe(join(projectB, '.claude', 'settings.local.json'));
+
+    // Both should have hooks
+    expect(existsSync(resultA.settingsPath)).toBe(true);
+    expect(existsSync(resultB.settingsPath)).toBe(true);
+
+    // Neither should be the gad repo itself
+    expect(resultA.settingsPath).not.toContain(GAD_REPO_ROOT);
+    expect(resultB.settingsPath).not.toContain(GAD_REPO_ROOT);
+  });
+
+  // --- CLAUDE.md tests ---
+
+  it('should create .claude/CLAUDE.md with gad context', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(result.claudeMdUpdated).toBe(true);
+
+    const claudeMdPath = join(projectPath, '.claude', 'CLAUDE.md');
+    expect(existsSync(claudeMdPath)).toBe(true);
+
+    const content = readFileSync(claudeMdPath, 'utf-8');
+    expect(content).toContain('gad');
+    expect(content).toContain('.gad/gad.db');
+    expect(content).toContain('tracked_files');
+    expect(content).toContain('semantic_chunks');
+    expect(content).toContain('tool_call_reads');
+    expect(content).toContain('tool_call_mutations');
+  });
+
+  it('should not duplicate CLAUDE.md content if gad already mentioned in root CLAUDE.md', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    // Create a root CLAUDE.md that already mentions gad
+    writeFileSync(join(projectPath, 'CLAUDE.md'), '# Project\n\nThis project uses gad for tracking.\n');
+
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(result.claudeMdUpdated).toBe(false);
+  });
+
+  it('should not duplicate CLAUDE.md content if gad already mentioned in .claude/CLAUDE.md', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    const claudeDir = join(projectPath, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
+
+    // Create .claude/CLAUDE.md that already mentions gad
+    writeFileSync(join(claudeDir, 'CLAUDE.md'), '## gad tracking is enabled\n');
+
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(result.claudeMdUpdated).toBe(false);
+  });
+
+  it('should append gad section to existing .claude/CLAUDE.md without gad content', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    const claudeDir = join(projectPath, '.claude');
+    mkdirSync(claudeDir, { recursive: true });
+
+    // Create existing CLAUDE.md without gad
+    writeFileSync(join(claudeDir, 'CLAUDE.md'), '# Project Notes\n\nSome existing content.\n');
+
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(result.claudeMdUpdated).toBe(true);
+
+    const content = readFileSync(join(claudeDir, 'CLAUDE.md'), 'utf-8');
+    expect(content).toContain('# Project Notes');
+    expect(content).toContain('Some existing content.');
+    expect(content).toContain('.gad/gad.db');
+  });
+
+  // --- SetupResult tests ---
+
+  it('should return pluginPath when plugin directory exists', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(result.pluginPath).toBe(join(GAD_REPO_ROOT, 'plugin'));
+  });
+
+  it('should return null pluginPath when plugin directory does not exist', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    // Use a fake gad root with no plugin dir
+    const fakeGadRoot = join(tmpDir, 'fake-gad');
+    mkdirSync(fakeGadRoot, { recursive: true });
+
+    const result = setupHooks({ projectPath, gadRepoRoot: fakeGadRoot });
+
+    expect(result.pluginPath).toBeNull();
+  });
+
+  it('should return hooksInstalled=true on first call, false on second', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    const first = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+    const second = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+
+    expect(first.hooksInstalled).toBe(true);
+    expect(second.hooksInstalled).toBe(false);
+  });
+
+  // --- Plugin content validation tests (validate plugin/ directory contents) ---
 
   it('should have valid hooks.json in the plugin directory', () => {
     const hooksJson = JSON.parse(readFileSync(join(GAD_REPO_ROOT, 'plugin', 'hooks', 'hooks.json'), 'utf-8'));
@@ -184,19 +314,13 @@ describe('setupHooks', () => {
     expect(contextContent).toContain('tool_call_reads');
   });
 
-  it('should throw if plugin source directory does not exist', () => {
-    const pluginDir = join(tmpDir, 'plugins', 'gad');
-    const fakeRoot = join(tmpDir, 'nonexistent-repo');
+  it('should have a plugin manifest', () => {
+    const manifestPath = join(GAD_REPO_ROOT, 'plugin', '.claude-plugin', 'plugin.json');
+    expect(existsSync(manifestPath)).toBe(true);
 
-    expect(() => setupHooks({ pluginDir, gadRepoRoot: fakeRoot })).toThrow(
-      /Plugin source not found/,
-    );
-  });
-
-  it('should create parent directories for the plugin target', () => {
-    const pluginDir = join(tmpDir, 'deeply', 'nested', 'path', 'plugins', 'gad');
-    setupHooks({ pluginDir, gadRepoRoot: GAD_REPO_ROOT });
-
-    expect(lstatSync(pluginDir).isSymbolicLink()).toBe(true);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
+    expect(manifest.name).toBe('gad');
+    expect(manifest.version).toBe('0.1.0');
+    expect(manifest.description).toContain('agentic file modifications');
   });
 });

@@ -75,13 +75,18 @@ async function main() {
       const sessions = gad.sessions.getSessions().length;
       console.log('');
       console.log(`  Database: .gad/gad.db`);
-      console.log(`  Plugin:   ~/.claude/plugins/gad/ (hooks, skills, commands)`);
+      console.log(`  Hooks:    .claude/settings.local.json`);
+      console.log(`  Context:  .claude/CLAUDE.md`);
       console.log(`  ${tracked.length} files | ${versions} versions | ${sessions} sessions`);
 
       if (!doBootstrap) {
         console.log('');
         console.log('  Run `gad init --bootstrap` to also populate the semantic graph.');
       }
+
+      console.log('');
+      console.log('  Optional: install the plugin for slash commands:');
+      console.log('    /plugin install ~/gad/plugin');
 
       gad.close();
       break;
@@ -197,9 +202,18 @@ async function main() {
           console.log(`No Claude Code project found at ${claudeProjectDir}`);
           console.log(`  Looked for: ${claudeProjectDir}`);
         }
+      } else if (subcommand === 'git-history') {
+        const limitIdx = args.indexOf('--limit');
+        const limit = limitIdx !== -1 && args[limitIdx + 1] ? parseInt(args[limitIdx + 1], 10) : 50;
+        const sinceIdx = args.indexOf('--since');
+        const since = sinceIdx !== -1 && args[sinceIdx + 1] ? args[sinceIdx + 1] : undefined;
+
+        console.log('Replaying git history...');
+        const count = await gad.replayGitHistory({ limit, since });
+        console.log(`  Backfilled ${count} file versions.`);
       } else {
         console.error(`Unknown import subcommand: ${subcommand}`);
-        console.error('Usage: gad import [sessions]');
+        console.error('Usage: gad import <sessions|git-history>');
         process.exit(1);
       }
 
@@ -271,8 +285,30 @@ async function main() {
 
     case 'setup-hooks': {
       console.log('Setting up Claude Code hooks...');
-      const pluginDir = setupHooks();
-      console.log(`  Plugin installed at: ${pluginDir}`);
+      const repoPath = resolveRepoPath();
+      const result = setupHooks({ projectPath: repoPath });
+
+      if (result.hooksInstalled) {
+        console.log(`  \u2713 Hooks installed: ${result.settingsPath}`);
+      } else {
+        console.log(`  \u2713 Hooks already configured: ${result.settingsPath}`);
+      }
+
+      if (result.claudeMdUpdated) {
+        console.log(`  \u2713 gad context added to .claude/CLAUDE.md`);
+      }
+
+      for (const w of result.warnings) {
+        console.log(`  \u26A0 ${w}`);
+      }
+
+      if (result.pluginPath) {
+        console.log('');
+        console.log(`  Optional: install the plugin for slash commands:`);
+        console.log(`    /plugin install ${result.pluginPath}`);
+      }
+
+      console.log('');
       console.log('  Claude Code will now track tool calls via gad.');
       break;
     }
@@ -281,25 +317,29 @@ async function main() {
     default: {
       console.log(`gad -- track agentic file modifications
 
+Install:
+  git clone <repo> ~/gad && cd ~/gad && npm install && npm link
+
 Commands:
-  gad init [patterns...]       Initialize gad: snapshot files, import sessions, replay git
+  gad init [patterns...]       Initialize tracking + install hooks
     --no-snapshot              Skip initial file snapshot
     --no-import                Skip session import, git replay, and parsing
-    --bootstrap                Also run semantic bootstrap (costs money)
+    --bootstrap                Also populate semantic graph
     --repo-path <path>         Override repo path
 
   gad status                   Show tracking status
-  gad snapshot [patterns...]   Snapshot files matching patterns
-  gad parse                    Parse tracked files with tree-sitter
+  gad snapshot [patterns...]   Snapshot files
+  gad parse                    Parse files with tree-sitter
 
   gad import sessions          Import Claude Code session logs
+  gad import git-history       Backfill from git history
 
-  gad bootstrap [files...]     Run an agent to bootstrap the semantic graph
+  gad bootstrap [files...]     Populate semantic graph via agent
     --model <model>            Model to use (default: claude-haiku-4-5-20251001)
     --max-turns <n>            Max agent turns (default: 15)
 
-  gad query "SQL"              Run a read-only SQL query
-  gad setup-hooks              Install Claude Code plugin hooks
+  gad query "SQL"              Query the gad database
+  gad setup-hooks              Install hooks in current project
   gad help                     Show this help
 `);
       if (command && command !== 'help') process.exit(1);
