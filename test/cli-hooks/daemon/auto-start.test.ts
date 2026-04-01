@@ -46,4 +46,42 @@ describe('Daemon: auto-start components', () => {
     const ok = await client.ping();
     expect(ok).toBe(true);
   });
+
+  it('retry logic connects to daemon that starts slowly', async () => {
+    const gadDir = createTempGadDir();
+    const client = new DaemonClient(join(gadDir, 'gad.sock'));
+
+    // Verify daemon is not running yet
+    expect(await client.ping()).toBe(false);
+
+    // Simulate a daemon that takes ~300ms to start
+    setTimeout(async () => {
+      server = new DaemonServer(gadDir);
+      await server.start();
+    }, 300);
+
+    // Use the same exponential backoff retry logic as in cli.ts hook command
+    let ready = false;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await new Promise(r => setTimeout(r, 100 * Math.pow(1.5, attempt)));
+      if (await client.ping()) { ready = true; break; }
+    }
+
+    expect(ready).toBe(true);
+  });
+
+  it('retry logic gives up after max attempts for unreachable daemon', async () => {
+    const gadDir = createTempGadDir();
+    const client = new DaemonClient(join(gadDir, 'gad.sock'));
+
+    // Don't start any daemon — retry should eventually give up
+    let ready = false;
+    // Use only 3 attempts with small delays to keep the test fast
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise(r => setTimeout(r, 50));
+      if (await client.ping()) { ready = true; break; }
+    }
+
+    expect(ready).toBe(false);
+  });
 });

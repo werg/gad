@@ -1,5 +1,5 @@
 import { createServer, Server, Socket } from 'node:net';
-import { writeFileSync, unlinkSync, existsSync } from 'node:fs';
+import { writeFileSync, unlinkSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface DaemonRequest {
@@ -92,16 +92,17 @@ export class DaemonServer {
     });
   }
 
-  stop(): void {
+  stop(exitProcess = false): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.server?.close();
     try { unlinkSync(this.socketPath); } catch { /* ignore */ }
     try { unlinkSync(this.pidPath); } catch { /* ignore */ }
+    if (exitProcess) process.exit(0);
   }
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => this.stop(), this.idleTimeoutMs);
+    this.idleTimer = setTimeout(() => this.stop(true), this.idleTimeoutMs);
   }
 
   get socket(): string { return this.socketPath; }

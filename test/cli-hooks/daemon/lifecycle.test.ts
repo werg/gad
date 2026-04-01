@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -92,5 +92,56 @@ describe('Daemon lifecycle', () => {
     });
 
     expect(resp.ok).toBe(true);
+  });
+
+  it('should clean up socket and pid files on idle timeout', async () => {
+    // Mock process.exit to prevent it from killing the test runner
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+
+    const gadDir = createTempGadDir();
+    // Use a very short idle timeout (500ms) for testing
+    server = new DaemonServer(gadDir, 500);
+
+    await server.start();
+
+    const socketPath = server.socket;
+    const pidPath = join(gadDir, 'gad.pid');
+
+    expect(existsSync(socketPath)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
+
+    // Wait for idle timeout to fire and clean up
+    await new Promise(resolve => setTimeout(resolve, 800));
+
+    expect(existsSync(socketPath)).toBe(false);
+    expect(existsSync(pidPath)).toBe(false);
+    // Verify process.exit was called with 0 (idle timeout triggers exit)
+    expect(exitSpy).toHaveBeenCalledWith(0);
+
+    exitSpy.mockRestore();
+    server = null; // Already stopped
+  });
+
+  it('should accept stop(exitProcess=false) without exiting', async () => {
+    const gadDir = createTempGadDir();
+    server = new DaemonServer(gadDir);
+
+    await server.start();
+
+    const socketPath = server.socket;
+    const pidPath = join(gadDir, 'gad.pid');
+
+    expect(existsSync(socketPath)).toBe(true);
+    expect(existsSync(pidPath)).toBe(true);
+
+    // stop() with default (false) should not call process.exit
+    server.stop();
+
+    expect(existsSync(socketPath)).toBe(false);
+    expect(existsSync(pidPath)).toBe(false);
+
+    // We're still alive — process didn't exit
+    expect(true).toBe(true);
+    server = null; // Already stopped
   });
 });

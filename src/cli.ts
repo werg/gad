@@ -126,6 +126,13 @@ async function main() {
       console.log(`  Active semantic chunks: ${chunks.length}`);
       console.log(`  Plans: ${planCount}`);
 
+      // Show daemon status
+      const { DaemonClient } = await import('./daemon/client.js');
+      const sockPath = join(repoPath, '.gad', 'gad.sock');
+      const daemonClient = new DaemonClient(sockPath);
+      const daemonRunning = await daemonClient.ping();
+      console.log(`  Daemon: ${daemonRunning ? 'running' : 'not running'}`);
+
       gad.close();
       break;
     }

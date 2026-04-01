@@ -1,5 +1,5 @@
 import { resolve, join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { DaemonServer } from './server.js';
 import { DaemonClient } from './client.js';
@@ -29,6 +29,18 @@ async function main() {
       if (!existsSync(gadDir)) {
         console.error(`No .gad directory at ${repoPath}. Run gad init first.`);
         process.exit(1);
+      }
+
+      // If --daemon flag, fork to background
+      if (args.includes('--daemon')) {
+        const startArgs = ['start', '--repo-path', repoPath];
+        const child = spawn('node', [process.argv[1], ...startArgs], {
+          stdio: 'ignore',
+          detached: true,
+        });
+        child.unref();
+        console.log(`Daemon starting in background (PID ${child.pid})`);
+        return;
       }
 
       const client = new DaemonClient(join(gadDir, 'gad.sock'));
@@ -94,7 +106,15 @@ async function main() {
       if (running) {
         const pidPath = join(gadDir, 'gad.pid');
         const pid = existsSync(pidPath) ? readFileSync(pidPath, 'utf-8').trim() : 'unknown';
-        console.log(`Daemon running (PID ${pid})`);
+        let uptime = '';
+        if (existsSync(pidPath)) {
+          const started = statSync(pidPath).mtimeMs;
+          const elapsed = Date.now() - started;
+          const mins = Math.floor(elapsed / 60000);
+          const secs = Math.floor((elapsed % 60000) / 1000);
+          uptime = ` (uptime: ${mins}m ${secs}s)`;
+        }
+        console.log(`Daemon running (PID ${pid})${uptime}`);
       } else {
         console.log('Daemon not running.');
       }
@@ -130,26 +150,41 @@ async function main() {
           detached: true,
         });
         child.unref();
-        // Wait briefly for socket
-        await new Promise(r => setTimeout(r, 500));
+
+        // Wait for daemon with exponential backoff
+        let ready = false;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await new Promise(r => setTimeout(r, 100 * Math.pow(1.5, attempt)));
+          if (await client.ping()) { ready = true; break; }
+        }
+        if (!ready) {
+          // Daemon didn't start — fail gracefully, don't block the agent
+          process.stdout.write('{}\n');
+          process.exit(0);
+        }
       }
 
       const method = subcommand === 'pre' ? 'preToolUse' : 'postToolUse';
-      const response = await client.send({
-        method: method as 'preToolUse' | 'postToolUse',
-        params: {
-          sessionId: input.session_id || input.sessionId || 'unknown',
-          toolName: input.tool_name,
-          toolUseId: input.tool_use_id || `${Date.now()}`,
-          toolInput: input.tool_input,
-          toolResponse: input.tool_response,
-          cwd: hookCwd,
-          gitBranch: input.git_branch,
-        },
-      });
+      try {
+        const response = await client.send({
+          method: method as 'preToolUse' | 'postToolUse',
+          params: {
+            sessionId: input.session_id || input.sessionId || 'unknown',
+            toolName: input.tool_name,
+            toolUseId: input.tool_use_id || `${Date.now()}`,
+            toolInput: input.tool_input,
+            toolResponse: input.tool_response,
+            cwd: hookCwd,
+            gitBranch: input.git_branch,
+          },
+        });
 
-      // Output response to stdout for Claude Code
-      process.stdout.write(JSON.stringify(response) + '\n');
+        // Output response to stdout for Claude Code
+        process.stdout.write(JSON.stringify(response) + '\n');
+      } catch {
+        // Daemon communication failed — don't block the agent
+        process.stdout.write('{}\n');
+      }
       break;
     }
 
