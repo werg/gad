@@ -59,7 +59,7 @@ async function main() {
           bootstrap: doBootstrap,
           onProgress: (step, detail) => {
             const icons: Record<string, string> = {
-              snapshot: '\u2713', import: '\u2193', git: '\u21BB', parse: '\u2318', bootstrap: '\uD83D\uDD0D',
+              hooks: '\u2713', snapshot: '\u2713', import: '\u2193', git: '\u21BB', parse: '\u2318', bootstrap: '\uD83D\uDD0D',
             };
             console.log(`  ${icons[step] ?? '\u2022'} ${detail}`);
           },
@@ -75,6 +75,7 @@ async function main() {
       const sessions = gad.sessions.getSessions().length;
       console.log('');
       console.log(`  Database: .gad/gad.db`);
+      console.log(`  Plugin:   ~/.claude/plugins/gad/ (hooks, skills, commands)`);
       console.log(`  ${tracked.length} files | ${versions} versions | ${sessions} sessions`);
 
       if (!doBootstrap) {
