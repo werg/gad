@@ -126,58 +126,69 @@ export function setupHooks(opts?: {
 function getGadClaudeMdSection(): string {
   return `## gad -- File Modification Tracking
 
-This project uses gad to track agentic file modifications.
+This project uses gad to track all agentic file modifications in \`.gad/gad.db\` (SQLite).
 
-### Querying gad
+### Before modifying code
 
-gad stores all tracking data in \`.gad/gad.db\` (SQLite). You can query it directly:
+Before modifying a file that has prior change history, query gad to understand
+what happened and why. Start narrow, then expand:
 
 \`\`\`bash
-sqlite3 .gad/gad.db "SELECT path, current_hash FROM tracked_files LIMIT 10;"
-\`\`\`
-
-### Useful queries
-
-**What files are tracked?**
-\`\`\`sql
-SELECT path, current_hash, is_deleted FROM tracked_files ORDER BY path;
-\`\`\`
-
-**Recent sessions:**
-\`\`\`sql
-SELECT id, source, started_at, ended_at FROM sessions ORDER BY started_at DESC LIMIT 5;
-\`\`\`
-
-**What was read before the last edit?**
-\`\`\`sql
-SELECT tcr.file_path, tcr.read_type, tc.tool_name
-FROM tool_call_reads tcr
-JOIN tool_calls tc ON tcr.tool_call_id = tc.id
-WHERE tc.session_id = (SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1)
-  AND tc.id < (SELECT id FROM tool_calls WHERE is_mutation = 1 ORDER BY id DESC LIMIT 1)
-ORDER BY tc.id;
-\`\`\`
-
-**Mutations to a file:**
-\`\`\`sql
-SELECT tcm.mutation_type, tcm.old_string, tcm.new_string, tc.started_at
+# 1. What mutations have been made to this file?
+sqlite3 -header -column .gad/gad.db "
+SELECT tcm.mutation_type, tcm.old_string, tcm.new_string,
+       tc.tool_name, tc.session_id, tc.started_at
 FROM tool_call_mutations tcm
 JOIN tool_calls tc ON tcm.tool_call_id = tc.id
 WHERE tcm.file_path = 'PATH'
-ORDER BY tc.started_at;
+ORDER BY tc.started_at DESC LIMIT 5;"
+
+# 2. What was read before the last change? (the "assumptions" query)
+sqlite3 -header -column .gad/gad.db "
+SELECT tcr.file_path, tcr.read_type, tcr.start_line, tcr.end_line, tc.tool_name
+FROM tool_call_reads tcr
+JOIN tool_calls tc ON tcr.tool_call_id = tc.id
+WHERE tc.session_id = 'SESSION_ID_FROM_STEP_1'
+  AND tc.id < MUTATION_TOOL_CALL_ID_FROM_STEP_1
+ORDER BY tc.id;"
+
+# 3. What goals, constraints, or decisions relate to this file?
+sqlite3 -header -column .gad/gad.db "
+SELECT sc.chunk_type, sc.content
+FROM semantic_chunks sc
+JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
+WHERE sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH')
+  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence);"
 \`\`\`
 
-**Semantic chunks (goals, constraints, facts):**
-\`\`\`sql
-SELECT chunk_type, content FROM semantic_chunks ORDER BY first_seen_at;
+Each query result contains IDs and hashes you can use in follow-up queries.
+Follow the chain until you understand the *why* behind the changes.
+
+### Quick reference
+
+\`\`\`bash
+# Tracked files
+sqlite3 .gad/gad.db "SELECT path, current_hash FROM tracked_files ORDER BY path;"
+
+# Recent sessions
+sqlite3 .gad/gad.db "SELECT id, source, started_at FROM sessions ORDER BY started_at DESC LIMIT 5;"
+
+# Session timeline (interleaved tool calls and turns)
+sqlite3 -header -column .gad/gad.db "
+SELECT tc.id, tc.tool_name, tc.is_mutation, tc.started_at
+FROM tool_calls tc WHERE tc.session_id = 'SID' ORDER BY tc.id;"
+
+# Active semantic chunks
+sqlite3 .gad/gad.db "SELECT chunk_type, content FROM semantic_chunks
+WHERE content_hash NOT IN (SELECT old_hash FROM semantic_supersedence);"
+
+# File version history
+sqlite3 .gad/gad.db "SELECT content_hash, git_commit, recorded_at
+FROM file_versions WHERE path = 'PATH' ORDER BY recorded_at;"
 \`\`\`
 
-### Slash commands (if plugin installed)
+### Plugin (optional, for slash commands)
 
-- \`/gad-status\` -- tracking summary
-- \`/gad-history <file>\` -- version history for a file
-- \`/gad-context <file>\` -- what was read before changes
-
-Install the plugin: \`/plugin install ~/gad/plugin\`
+\`/plugin install ~/gad/plugin\` adds /gad-status, /gad-history, /gad-context commands.
 `;
 }
