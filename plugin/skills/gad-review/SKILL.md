@@ -1,403 +1,386 @@
 ---
 name: gad-review
 description: >-
-  Use this skill when reviewing code, reviewing a plan, understanding why
-  something changed, preparing to modify code that was previously changed,
-  investigating a bug's history, or assessing the impact of a proposed change.
-  Guides iterative context expansion through the gad tracking database using
-  successive SQL queries, each informed by the results of the previous one.
-version: 1.0.0
+  Use this skill when planning changes to code, reviewing a set of changes
+  (PR review, session review), preparing to modify files with prior history,
+  or when the user asks "is this change safe", "what might break", "review
+  these changes", "what should I know before changing this", or "what
+  constraints apply". Guides iterative context expansion through the gad
+  tracking database to build a complete picture before acting.
+version: 2.0.0
 ---
 
-# gad Review — Iterative Context Expansion
+# gad Review
 
-When reviewing code or plans, don't try to load all context at once. Instead,
-start with a focused entry query, read the results, then make a *semantic
-decision* about which thread to pull on next. Each query narrows or widens
-your aperture based on what you find.
+Two workflows: **planning changes** (before you act) and **reviewing changes**
+(after someone acted). Both use the same iterative method — start narrow,
+expand based on what you find, stop when you have the *why*.
 
-All queries use: `sqlite3 -header -column .gad/gad.db "..."`
-
----
-
-## The method
-
-**1. Enter** — Pick an entry point based on the question.
-**2. Scan** — Read the results. Note IDs, hashes, session IDs, timestamps.
-**3. Decide** — What's surprising, missing, or needs explanation? Pick one thread.
-**4. Expand** — Run the follow-up query for that thread.
-**5. Repeat** — Until you have enough context to answer the question or act.
-
-Stop when you can explain the *why* behind the change, not just the *what*.
+All queries: `sqlite3 -header -column .gad/gad.db "..."`
 
 ---
 
-## Entry points
+## Workflow 1: Planning Changes
 
-Choose one based on what you're investigating.
+Before modifying files, build a constraint map. You need to know: what rules
+apply to these files, what assumptions prior changes relied on, and what else
+might be affected.
 
-### A. Starting from a file you're about to modify
+### Step 1 — Identify the change surface
 
-First: what has happened to this file?
+List the files you intend to modify. For each, check what gad knows:
 
 ```sql
-SELECT tcm.mutation_type, tcm.old_string, tcm.new_string,
-       tc.tool_name, tc.session_id, tc.started_at
+SELECT tcm.file_path, COUNT(*) AS change_count,
+       MAX(tc.started_at) AS last_changed,
+       tc.session_id AS last_session
 FROM tool_call_mutations tcm
 JOIN tool_calls tc ON tcm.tool_call_id = tc.id
-WHERE tcm.file_path = 'PATH'
-ORDER BY tc.started_at DESC
-LIMIT 10;
+WHERE tcm.file_path IN ('file1.ts', 'file2.ts')
+GROUP BY tcm.file_path
+ORDER BY last_changed DESC;
 ```
 
-This gives you the *recent mutation history*. From here you can:
-- See a surprising mutation → **expand to "what was read first"** (Move 1)
-- See a session ID → **expand to "what else happened in that session"** (Move 2)
-- See nothing → the file has no tracked changes; proceed normally
+Files with high `change_count` or recent changes deserve more investigation.
+Files with no results have no tracked history — proceed with normal caution.
 
-### B. Starting from a session you want to understand
+### Step 2 — Gather constraints and goals
 
-What did this session do?
+For each file on your change surface, find the semantic context:
 
 ```sql
-SELECT tc.id, tc.tool_name, tc.is_mutation, tc.started_at,
-       tcm.file_path AS mutated_file,
-       tcr.file_path AS read_file
-FROM tool_calls tc
-LEFT JOIN tool_call_mutations tcm ON tc.id = tcm.tool_call_id
-LEFT JOIN tool_call_reads tcr ON tc.id = tcr.tool_call_id
-WHERE tc.session_id = 'SESSION_ID'
-ORDER BY tc.id;
-```
-
-This gives you the *tool call timeline*. From here you can:
-- See reads followed by mutations → **expand to "assumptions behind this change"** (Move 1)
-- See many files touched → **expand to "what plan was active"** (Move 3)
-- See conversation context needed → **expand to "what was discussed"** (Move 4)
-
-### C. Starting from a function or symbol name
-
-Where does this function exist, and has it moved?
-
-```sql
-SELECT ps.file_path, ps.node_type, ps.start_row, ps.end_row,
-       ps.content_hash, ps.file_content_hash
-FROM parsed_structures ps
-WHERE ps.node_name = 'FUNCTION_NAME'
-ORDER BY ps.file_path;
-```
-
-If you see the same `content_hash` in different `file_path` values, it was moved.
-From here:
-- See multiple locations → **expand to "was this a move"** (Move 5)
-- See one location → **expand to "what semantic chunks relate"** (Move 6)
-
-### D. Starting from a semantic question
-
-What does gad know about goals, constraints, or decisions?
-
-```sql
-SELECT sc.chunk_type, sc.content,
-       (SELECT COUNT(*) FROM semantic_relations sr WHERE sr.chunk_hash = sc.content_hash) AS relation_count
-FROM semantic_chunks sc
-WHERE sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-ORDER BY sc.first_seen_at DESC
-LIMIT 20;
-```
-
-From here:
-- See a relevant chunk → **expand to "what does this relate to"** (Move 6)
-- See contradictory chunks → **expand to "supersedence history"** (Move 7)
-
----
-
-## Expansion moves
-
-Each move takes an ID or hash from a previous query result.
-
-### Move 1 — "What information went into this change?"
-
-Given a mutation's `tool_call_id` or the session + file, find all reads that
-preceded it in the same session. This is the core *assumptions* query.
-
-```sql
-SELECT tcr.file_path, tcr.read_type, tcr.start_line, tcr.end_line,
-       tcr.content_hash, tc.tool_name
-FROM tool_call_reads tcr
-JOIN tool_calls tc ON tcr.tool_call_id = tc.id
-WHERE tc.session_id = 'SESSION_ID'
-  AND tc.id < MUTATION_TOOL_CALL_ID
-ORDER BY tc.id;
-```
-
-**What to look for:** Which files were consulted? Were they the right files?
-Was the read range sufficient? Missing reads suggest the agent acted on
-incomplete information.
-
-**Next moves:**
-- A read covers an interesting file → **Move 8** (get the actual content)
-- Want to know what structures were in the read range → **Move 9**
-
-### Move 2 — "What else happened in this session?"
-
-Given a `session_id`, get the full timeline of events.
-
-```sql
-SELECT 'tool' AS type, tc.id, tc.tool_name, tc.is_mutation, tc.started_at,
-       NULL AS role, NULL AS content_preview
-FROM tool_calls tc WHERE tc.session_id = 'SESSION_ID'
-UNION ALL
-SELECT 'turn', ct.id, NULL, NULL, ct.timestamp,
-       ct.role, SUBSTR(ct.content, 1, 120)
-FROM conversation_turns ct WHERE ct.session_id = 'SESSION_ID'
-ORDER BY started_at;
-```
-
-**What to look for:** The interleaving of reads, turns, and mutations tells
-you the agent's reasoning flow. Look for gaps — mutations without preceding
-reads, or long stretches of conversation without tool use.
-
-**Next moves:**
-- See a plan reference in conversation → **Move 3**
-- See a mutation to investigate → **Move 1**
-- Want full conversation text for a turn → **Move 4**
-
-### Move 3 — "What plan was driving this work?"
-
-Find plans active in a session.
-
-```sql
-SELECT p.id, p.title, p.source_path, p.created_at,
-       SUBSTR(p.content, 1, 300) AS content_preview,
-       p.superseded_by
-FROM plans p
-WHERE p.session_id = 'SESSION_ID'
-ORDER BY p.created_at;
-```
-
-If no plans are linked to the session, check for active (non-superseded) plans
-at that time:
-
-```sql
-SELECT p.id, p.title, SUBSTR(p.content, 1, 300) AS content_preview
-FROM plans p
-WHERE p.superseded_by IS NULL
-  AND p.created_at <= 'SESSION_START_TIME'
-ORDER BY p.created_at DESC
-LIMIT 5;
-```
-
-**Next moves:**
-- Plan has `superseded_by` set → **Move 7** (what replaced it and why)
-- Plan content mentions specific files → go back to **Entry A** for those files
-
-### Move 4 — "What was the conversation context?"
-
-Get the actual conversation content around a specific point.
-
-```sql
-SELECT ct.turn_index, ct.role, ct.content, ct.content_format
-FROM conversation_turns ct
-WHERE ct.session_id = 'SESSION_ID'
-  AND ct.turn_index BETWEEN START_INDEX AND END_INDEX
-ORDER BY ct.turn_index;
-```
-
-To find the turn index near a tool call:
-
-```sql
-SELECT ct.turn_index, ct.role
-FROM conversation_turns ct
-WHERE ct.session_id = 'SESSION_ID'
-  AND ct.timestamp <= (SELECT started_at FROM tool_calls WHERE id = TOOL_CALL_ID)
-ORDER BY ct.turn_index DESC
-LIMIT 3;
-```
-
-**What to look for:** User instructions that motivated the change. Agent
-reasoning that explains tool call choices. Corrections or redirections.
-
-### Move 5 — "Was this code moved or renamed?"
-
-Given a `content_hash` from parsed_structures, find all locations.
-
-```sql
-SELECT ps.file_path, ps.node_name, ps.node_type,
-       ps.start_row, ps.end_row,
-       fv.recorded_at
-FROM parsed_structures ps
-JOIN file_versions fv ON ps.file_content_hash = fv.content_hash
-  AND ps.file_path = fv.path
-WHERE ps.content_hash = 'STRUCTURE_CONTENT_HASH'
-ORDER BY fv.recorded_at;
-```
-
-If the same content appears in different paths chronologically, it was moved.
-Look at the mutations between those versions to see if it was a deliberate
-refactor.
-
-### Move 6 — "What semantic context relates to this?"
-
-Given a file path or content hash, find related goals, constraints, facts.
-
-```sql
-SELECT sc.chunk_type, sc.content, sr.target_type
+SELECT sc.chunk_type, sc.content, sc.content_hash
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
 WHERE sr.target_hash IN (
     SELECT content_hash FROM file_versions WHERE path = 'PATH'
   )
   AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-ORDER BY sc.chunk_type, sc.first_seen_at;
+ORDER BY sc.chunk_type;
 ```
 
-**What to look for:** Constraints that might be violated by a proposed change.
-Goals that explain why the code exists. Decisions that explain design choices.
-Risks that were previously identified.
+**Read every constraint.** Constraints are non-negotiable requirements — your
+change must satisfy all of them. Goals tell you *why* the code exists.
+Decisions explain *why it was done this way* (not some other way). Risks flag
+things that are known to be fragile.
 
-**Next moves:**
-- A constraint seems relevant → check its provenance (who asserted it):
-  ```sql
-  SELECT scm.attribution, scm.source_session_id, scm.created_at
-  FROM semantic_chunk_mentions scm
-  WHERE scm.chunk_hash = 'CHUNK_HASH';
-  ```
-- Want to find *other* chunks about the same targets → **Move 10**
+If you find constraints, verify your planned change doesn't violate them.
+If it must violate one, that constraint needs to be explicitly superseded.
 
-### Move 7 — "How has understanding evolved?"
+### Step 3 — Understand the assumptions behind the current code
 
-Follow the supersedence chain for a semantic chunk.
+For each heavily-changed file, look at what the last agent read before
+modifying it:
 
 ```sql
-SELECT sc.content, sc.chunk_type, sc.first_seen_at,
-       CASE WHEN ss_old.old_hash IS NOT NULL THEN 'superseded' ELSE 'active' END AS status
-FROM semantic_chunks sc
-LEFT JOIN semantic_supersedence ss_old ON sc.content_hash = ss_old.old_hash
-WHERE sc.content_hash IN (
-  -- Walk forward
-  WITH RECURSIVE fwd(hash) AS (
-    VALUES('CHUNK_HASH')
-    UNION SELECT ss.new_hash FROM semantic_supersedence ss JOIN fwd f ON ss.old_hash = f.hash
-  ) SELECT hash FROM fwd
-  UNION
-  -- Walk backward
-  WITH RECURSIVE bwd(hash) AS (
-    VALUES('CHUNK_HASH')
-    UNION SELECT ss.old_hash FROM semantic_supersedence ss JOIN bwd b ON ss.new_hash = b.hash
-  ) SELECT hash FROM bwd
-)
-ORDER BY sc.first_seen_at;
+SELECT tcr.file_path, tcr.read_type, tcr.start_line, tcr.end_line,
+       tc.tool_name
+FROM tool_call_reads tcr
+JOIN tool_calls tc ON tcr.tool_call_id = tc.id
+WHERE tc.session_id = 'LAST_SESSION_FROM_STEP_1'
+  AND tc.id < (
+    SELECT MIN(tc2.id) FROM tool_calls tc2
+    JOIN tool_call_mutations tcm ON tc2.id = tcm.tool_call_id
+    WHERE tcm.file_path = 'PATH' AND tc2.session_id = 'LAST_SESSION_FROM_STEP_1'
+  )
+ORDER BY tc.id;
 ```
 
-**What to look for:** The evolution of understanding. Early chunks that were
-wrong. Corrections and their justification. The *current* active understanding.
+**What to look for:** The reads tell you what information the previous agent
+considered sufficient before making its change. If your change invalidates
+something it relied on, you need to re-examine whether its change still holds.
 
-### Move 8 — "What was the actual content?"
+If the read list seems thin (few files, narrow ranges), the previous change
+may have been made with incomplete context. This is a risk signal.
 
-Retrieve file content by hash (the blob store).
+### Step 4 — Check for cross-file dependencies
+
+Your change surface may connect to other files through semantic relations:
 
 ```sql
-SELECT b.hash, b.size, b.created_at FROM blobs b WHERE b.hash = 'HASH';
-```
-
-The actual content is on disk at `.gad/blobs/{hash[0:2]}/{hash}`. Read it:
-
-```bash
-cat .gad/blobs/ab/abcdef1234...
-```
-
-Or to see a specific file version:
-
-```sql
-SELECT fv.content_hash FROM file_versions fv
-WHERE fv.path = 'PATH' ORDER BY fv.recorded_at DESC LIMIT 1;
-```
-
-Then: `cat .gad/blobs/{first_two_chars}/{full_hash}`
-
-### Move 9 — "What structures were in scope for a read?"
-
-Given a `source_blob_hash` and line range from a read, find the parsed
-structures that overlap.
-
-```sql
-SELECT ps.node_type, ps.node_name, ps.start_row, ps.end_row, ps.depth
-FROM parsed_structures ps
-WHERE ps.file_content_hash = 'SOURCE_BLOB_HASH'
-  AND ps.start_row <= END_LINE
-  AND ps.end_row >= START_LINE
-ORDER BY ps.depth, ps.start_row;
-```
-
-**What to look for:** Which functions or classes the agent "saw" when reading.
-This tells you what the agent's mental model likely included.
-
-### Move 10 — "What else relates to the same targets?"
-
-Find other chunks that share targets with a given chunk. This surfaces
-potential contradictions and related context.
-
-```sql
-SELECT DISTINCT sc2.chunk_type, sc2.content, COUNT(*) AS shared_targets
+SELECT DISTINCT sr2.target_hash, fv.path AS related_file
 FROM semantic_relations sr1
-JOIN semantic_relations sr2 ON sr1.target_type = sr2.target_type
-  AND sr1.target_hash = sr2.target_hash
-  AND sr1.chunk_hash != sr2.chunk_hash
-JOIN semantic_chunks sc2 ON sr2.chunk_hash = sc2.content_hash
-WHERE sr1.chunk_hash = 'CHUNK_HASH'
-  AND sc2.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-GROUP BY sc2.content_hash
-ORDER BY shared_targets DESC;
+JOIN semantic_relations sr2 ON sr1.chunk_hash = sr2.chunk_hash
+  AND sr1.target_hash != sr2.target_hash
+JOIN file_versions fv ON sr2.target_hash = fv.content_hash
+WHERE sr1.target_hash IN (
+    SELECT content_hash FROM file_versions WHERE path = 'PATH'
+  )
+  AND sr2.target_type = 'blob'
+ORDER BY related_file;
 ```
 
-**What to look for:** Chunks that share many targets with yours are closely
-related. If they express different things, there may be a contradiction or
-a nuance worth understanding.
+Files that share semantic chunks with your target are conceptually coupled.
+Changes to one may require changes to the other. If a constraint chunk relates
+to both `auth.ts` and `session.ts`, changing auth may affect session handling.
+
+### Step 5 — Check for active plans
+
+Are there plans that govern this area of the code?
+
+```sql
+SELECT p.id, p.title, SUBSTR(p.content, 1, 300) AS preview
+FROM plans p
+WHERE p.superseded_by IS NULL
+ORDER BY p.created_at DESC
+LIMIT 5;
+```
+
+If a plan covers the files you're changing, your modification should align
+with it — or the plan should be superseded first.
+
+### Step 6 — Decide and document
+
+At this point you should know:
+- What constraints must be satisfied
+- What assumptions the current code relies on
+- What other files are conceptually coupled
+- What plans are active
+
+If you proceed with the change, consider creating semantic chunks to record
+your own goals and assumptions, so the next agent has the same context.
 
 ---
 
-## Example review sequences
+## Workflow 2: Reviewing a Group of Changes
 
-### "I'm about to modify auth.ts — what should I know?"
+Given a session, a PR, or a set of mutations — verify that the changes are
+correct, complete, and consistent with known goals and constraints.
 
-1. **Entry A** → mutations to `auth.ts` → see 3 recent edits
-2. **Move 1** → reads before the last edit → agent read `config.ts` and `types.ts` first
-3. **Move 6** → semantic chunks for `auth.ts` → find constraint: "session tokens must not be stored in plaintext"
-4. **Move 6 provenance** → constraint was asserted in session X by the user
-5. **Stop** — you now know: the last change read config and types, and there's an active constraint about token storage. Factor this into your modification.
+### Step 1 — Enumerate the changes
 
-### "Why was the cache TTL changed from 60 to 300?"
+Get all mutations from a session:
 
-1. **Entry A** → mutations to `cache.ts` → find the specific Edit mutation
-2. **Move 1** → reads before that edit → agent read `perf-report.md`
-3. **Move 4** → conversation around that tool call → user said "increase TTL to reduce load"
-4. **Move 6** → semantic chunks → find superseded fact "TTL is 60s" → current fact "TTL is 300s"
-5. **Move 7** → supersedence chain confirms the change and its reason
-6. **Stop** — full causal chain: user request → read perf report → change TTL → fact updated.
+```sql
+SELECT tcm.file_path, tcm.mutation_type, tcm.old_string, tcm.new_string,
+       tc.id AS tool_call_id, tc.tool_name, tc.started_at
+FROM tool_call_mutations tcm
+JOIN tool_calls tc ON tcm.tool_call_id = tc.id
+WHERE tc.session_id = 'SESSION_ID'
+ORDER BY tc.id;
+```
 
-### "Is this function used anywhere else after the refactor?"
+Or find mutations across recent sessions for a set of files:
 
-1. **Entry C** → find `processPayment` in parsed_structures → see it in two file paths
-2. **Move 5** → same content_hash, different paths → confirms it was moved
-3. **Entry A** → mutations to both files → find the session that did the move
-4. **Move 2** → session timeline → see Read old file, Write new file, Edit old file (remove)
-5. **Stop** — the function was moved, the old location was cleaned up.
+```sql
+SELECT tcm.file_path, tcm.mutation_type,
+       tcm.old_string, tcm.new_string,
+       tc.session_id, tc.started_at
+FROM tool_call_mutations tcm
+JOIN tool_calls tc ON tcm.tool_call_id = tc.id
+WHERE tcm.file_path IN ('file1.ts', 'file2.ts')
+  AND tc.started_at >= 'SINCE_DATE'
+ORDER BY tc.started_at;
+```
 
-### "Review this plan before I implement it"
+Scan the mutations. Note: what files were changed, what the actual edits were
+(`old_string` → `new_string`), and whether the changes seem coherent.
 
-1. **Move 3** → get active plans → find the relevant plan
-2. Read the plan content, identify files it references
-3. **Entry A** → for each referenced file, check recent mutations
-4. **Move 6** → for each file, check semantic constraints
-5. **Move 10** → check for contradictions between plan goals and existing constraints
-6. **Stop** — you've validated the plan against the current state of the codebase and any constraints that might conflict with it.
+### Step 2 — Verify reads preceded writes
+
+For each mutation, check that the agent read relevant context first:
+
+```sql
+SELECT tc_m.id AS mutation_id, tcm.file_path,
+       COUNT(tcr.id) AS reads_before,
+       GROUP_CONCAT(DISTINCT tcr.file_path) AS files_read
+FROM tool_calls tc_m
+JOIN tool_call_mutations tcm ON tc_m.id = tcm.tool_call_id
+LEFT JOIN tool_call_reads tcr ON tcr.tool_call_id IN (
+    SELECT tc2.id FROM tool_calls tc2
+    WHERE tc2.session_id = tc_m.session_id AND tc2.id < tc_m.id
+  )
+WHERE tc_m.session_id = 'SESSION_ID'
+GROUP BY tc_m.id, tcm.file_path;
+```
+
+**Red flags:**
+- `reads_before = 0` — mutation with no prior reads. The agent edited blind.
+- `files_read` doesn't include the mutated file — agent didn't read what it changed.
+- `files_read` is very narrow — agent may have missed relevant context.
+
+### Step 3 — Check constraint compliance
+
+For each mutated file, find active constraints and verify they're respected:
+
+```sql
+SELECT sc.chunk_type, sc.content
+FROM semantic_chunks sc
+JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
+WHERE sc.chunk_type = 'constraint'
+  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND sr.target_hash IN (
+    SELECT content_hash FROM file_versions WHERE path = 'MUTATED_FILE'
+  );
+```
+
+For each constraint, evaluate: does the change respect it? If the constraint
+says "all queries must use parameterized statements" and the change adds a
+string-concatenated query, that's a violation.
+
+### Step 4 — Check goal alignment
+
+Do the changes serve a stated goal?
+
+```sql
+SELECT sc.content
+FROM semantic_chunks sc
+JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
+WHERE sc.chunk_type = 'goal'
+  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND sr.target_hash IN (
+    SELECT content_hash FROM file_versions
+    WHERE path IN ('file1.ts', 'file2.ts')
+  );
+```
+
+If no goals relate to the changed files, check if there's an active plan
+that motivated the work (Step 5 from Workflow 1).
+
+Changes that don't serve any tracked goal may be scope creep — or the goal
+simply hasn't been recorded yet.
+
+### Step 5 — Look for contradiction signals
+
+Check if the changes introduce contradictions with existing semantic knowledge:
+
+```sql
+SELECT sc1.content AS existing_knowledge, sc1.chunk_type,
+       sc2.content AS new_knowledge, sc2.chunk_type,
+       COUNT(*) AS shared_targets
+FROM semantic_relations sr1
+JOIN semantic_relations sr2 ON sr1.target_type = sr2.target_type
+  AND sr1.target_hash = sr2.target_hash
+  AND sr1.chunk_hash < sr2.chunk_hash
+JOIN semantic_chunks sc1 ON sr1.chunk_hash = sc1.content_hash
+JOIN semantic_chunks sc2 ON sr2.chunk_hash = sc2.content_hash
+WHERE sc1.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND sc2.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND (sr1.target_hash IN (
+    SELECT content_hash FROM file_versions
+    WHERE path IN ('file1.ts', 'file2.ts')
+  ))
+GROUP BY sc1.content_hash, sc2.content_hash
+HAVING shared_targets >= 2
+ORDER BY shared_targets DESC;
+```
+
+Pairs with high `shared_targets` that express different things about the same
+code may indicate a contradiction the changes introduced or failed to resolve.
+
+### Step 6 — Trace the conversation for intent
+
+If anything looks questionable, check what the user asked for:
+
+```sql
+SELECT ct.turn_index, ct.role, SUBSTR(ct.content, 1, 200) AS preview
+FROM conversation_turns ct
+WHERE ct.session_id = 'SESSION_ID'
+ORDER BY ct.turn_index;
+```
+
+The conversation reveals *intent*. A change that looks wrong in isolation
+may be exactly what the user requested. Conversely, a change that looks
+fine may have drifted from the user's actual request.
+
+### Step 7 — Assess completeness
+
+Check if the change is complete — did it touch all the files it should have?
+
+For each mutated file, find conceptually coupled files:
+
+```sql
+SELECT DISTINCT fv.path AS coupled_file
+FROM semantic_relations sr1
+JOIN semantic_relations sr2 ON sr1.chunk_hash = sr2.chunk_hash
+  AND sr1.target_hash != sr2.target_hash
+JOIN file_versions fv ON sr2.target_hash = fv.content_hash
+WHERE sr1.target_hash IN (
+    SELECT content_hash FROM file_versions WHERE path = 'MUTATED_FILE'
+  )
+  AND sr2.target_type = 'blob'
+  AND fv.path NOT IN ('file1.ts', 'file2.ts')
+ORDER BY coupled_file;
+```
+
+Files in `coupled_file` that weren't part of the change set may need
+corresponding updates. If `user.ts` was changed but `user-service.ts` (which
+shares constraints with it) wasn't touched, that may be an omission.
+
+---
+
+## Expansion queries
+
+When any step above reveals something worth investigating further:
+
+**Get the actual edit diff:**
+```sql
+SELECT tcm.old_string, tcm.new_string
+FROM tool_call_mutations tcm
+WHERE tcm.tool_call_id = TOOL_CALL_ID;
+```
+
+**Get what structures (functions, classes) overlap a read range:**
+```sql
+SELECT ps.node_type, ps.node_name, ps.start_row, ps.end_row
+FROM parsed_structures ps
+WHERE ps.file_content_hash = 'SOURCE_BLOB_HASH'
+  AND ps.start_row <= END_LINE AND ps.end_row >= START_LINE
+ORDER BY ps.depth, ps.start_row;
+```
+
+**See if a function was moved or renamed:**
+```sql
+SELECT ps.file_path, ps.node_name, fv.recorded_at
+FROM parsed_structures ps
+JOIN file_versions fv ON ps.file_content_hash = fv.content_hash AND ps.file_path = fv.path
+WHERE ps.content_hash = 'STRUCTURE_HASH'
+ORDER BY fv.recorded_at;
+```
+
+**Follow a chunk's supersedence history:**
+```sql
+WITH RECURSIVE chain(hash, depth) AS (
+  VALUES('CHUNK_HASH', 0)
+  UNION SELECT ss.new_hash, c.depth + 1
+  FROM semantic_supersedence ss JOIN chain c ON ss.old_hash = c.hash
+)
+SELECT sc.chunk_type, sc.content, sc.first_seen_at, c.depth
+FROM chain c JOIN semantic_chunks sc ON c.hash = sc.content_hash
+ORDER BY c.depth;
+```
+
+**Get the content of a blob:**
+```bash
+# Find the hash, then read from CAS
+sqlite3 .gad/gad.db "SELECT content_hash FROM file_versions WHERE path='PATH' ORDER BY recorded_at DESC LIMIT 1;"
+cat .gad/blobs/{first_two_chars}/{full_hash}
+```
+
+**Check who asserted a semantic chunk:**
+```sql
+SELECT scm.attribution, s.source, scm.created_at
+FROM semantic_chunk_mentions scm
+LEFT JOIN sessions s ON scm.source_session_id = s.id
+WHERE scm.chunk_hash = 'CHUNK_HASH';
+```
 
 ---
 
 ## Principles
 
-- **Start narrow, widen deliberately.** Don't SELECT * FROM everything. Start with the specific file, session, or chunk that matters.
-- **Follow the IDs.** Every query result contains IDs and hashes that connect to other tables. Use them.
-- **Read the timestamps.** Chronological ordering tells you what information the agent had *at the time* of a decision.
-- **Check for supersedence.** Semantic chunks and plans can be superseded. Always filter for active-only unless you need the history.
-- **Stop when you have the "why".** The goal is understanding motivation, not exhaustive enumeration.
+- **Constraints are load-bearing.** Every constraint must be checked against
+  every change in its scope. A constraint violation is the highest-priority
+  finding in a review.
+- **Reads reveal assumptions.** If an agent read files A and B before changing
+  C, its change assumes A and B are correct. If A or B have since changed,
+  the change to C may be invalid.
+- **Semantic coupling > file coupling.** Two files that share semantic chunks
+  are coupled even if they don't import each other. Changes to one may
+  require changes to the other.
+- **Stop when you can explain the change.** The goal of review is to be able
+  to state: "this change does X, because of Y, and it respects constraints
+  Z." If you can't fill in Y or Z, keep expanding.
+- **Record what you find.** If you discover a new constraint or goal during
+  review, create a semantic chunk for it. The next reviewer should have an
+  easier time.
