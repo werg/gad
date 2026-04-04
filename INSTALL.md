@@ -70,14 +70,28 @@ Show the user the output. Explain what was created.
 ### Step 5: Ask about semantic bootstrap
 
 Ask the user:
-> "Would you like to run the semantic bootstrap? This uses a Claude agent to
-> read your project and create a knowledge graph of goals, constraints, and
-> architectural decisions. It costs approximately $0.05-0.15 in API usage."
+> "Would you like to run the semantic bootstrap? This uses an agent to
+> analyze your project and create a tailored gad configuration:
+> - Knowledge graph of goals, constraints, decisions, and risks
+> - Project-specific CLAUDE.md instructions (what to check before edits)
+> - Custom review criteria for this codebase
+> - Tailored ignore patterns for generated/build files
+> - Discovery of plan directories and project conventions
+> It costs approximately $0.05-0.15 in API usage."
 
 If yes:
 ```bash
 gad init --bootstrap
 ```
+
+After bootstrap completes, show the user what was customized:
+```bash
+cat .claude/CLAUDE.md
+```
+
+Explain that the CLAUDE.md now contains project-specific instructions that
+will guide future agent sessions — constraints to check, review criteria
+to follow, and pre-edit checks to run.
 
 (This is idempotent — safe to run even if Step 4 already ran.)
 

@@ -530,9 +530,16 @@ export class Gad {
     sessionsImported: number;
     gitVersionsBackfilled: number;
     chunksCreated: number;
+    bootstrapConfig: Record<string, any> | null;
   }> {
     const progress = options?.onProgress ?? (() => {});
-    const result = { filesTracked: 0, sessionsImported: 0, gitVersionsBackfilled: 0, chunksCreated: 0 };
+    const result: {
+      filesTracked: number;
+      sessionsImported: number;
+      gitVersionsBackfilled: number;
+      chunksCreated: number;
+      bootstrapConfig: Record<string, any> | null;
+    } = { filesTracked: 0, sessionsImported: 0, gitVersionsBackfilled: 0, chunksCreated: 0, bootstrapConfig: null };
 
     // 0. Ensure Claude Code hooks are in place
     const hookResult = setupHooks({ projectPath: this.repoPath });
@@ -601,6 +608,7 @@ export class Gad {
         onProgress: (msg) => progress('bootstrap', msg),
       });
       result.chunksCreated = bootstrapResult.chunks.length;
+      result.bootstrapConfig = bootstrapResult.config;
       progress('bootstrap', `Created ${bootstrapResult.chunks.length} semantic chunks ($${bootstrapResult.cost.toFixed(4)})`);
     }
 

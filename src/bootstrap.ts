@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Gad } from './gad.js';
 import type { SemanticChunk } from './types.js';
 
@@ -17,11 +19,13 @@ export interface BootstrapResult {
   sessionId: string;
   filesAnalyzed: number;
   cost: number;
+  config: Record<string, any> | null;
 }
 
 /**
  * Run an agent that reads key project files and bootstraps the semantic graph
  * with goals, constraints, facts, and architectural decisions.
+ * Also produces a project-specific configuration block.
  */
 export async function bootstrapSemanticGraph(
   gad: Gad,
@@ -47,6 +51,7 @@ export async function bootstrapSemanticGraph(
     relatedFiles: string[];
   }> = [];
 
+  let fullText = '';
   let sessionId = '';
   let cost = 0;
   let filesAnalyzed = 0;
@@ -76,6 +81,7 @@ export async function bootstrapSemanticGraph(
           if (block.name === 'Read') filesAnalyzed++;
         }
         if (block.type === 'text' && block.text) {
+          fullText += block.text + '\n';
           // Parse structured output from the agent's text
           const parsed = parseChunksFromText(block.text);
           collectedChunks.push(...parsed);
@@ -158,49 +164,143 @@ export async function bootstrapSemanticGraph(
 
   progress(`Created ${createdChunks.length} semantic chunks.`);
 
+  // Parse config from first pass, or run a second focused pass for config
+  let config = parseConfigFromText(fullText);
+  if (!config) {
+    progress('Running config extraction pass...');
+    const configResult = await runConfigExtraction(query, repoPath, model, fullText);
+    config = configResult.config;
+    cost += configResult.cost;
+  }
+
+  if (config) {
+    progress('Applying project-specific configuration...');
+    applyBootstrapConfig(gad, config, repoPath);
+    progress('Project configuration applied.');
+  } else {
+    progress('Could not extract project config — using defaults.');
+  }
+
   return {
     chunks: createdChunks,
     sessionId: gadSessionId,
     filesAnalyzed,
     cost,
+    config,
   };
 }
 
-function buildBootstrapPrompt(additionalFiles?: string[]): string {
-  const extraFileInstructions = additionalFiles?.length
-    ? `\nAlso read these specific files: ${additionalFiles.join(', ')}`
-    : '';
+/**
+ * Second pass: focused config extraction. Uses the chunks and file reads from
+ * the first pass as context, asks only for the CONFIG JSON block.
+ */
+async function runConfigExtraction(
+  query: any,
+  repoPath: string,
+  model: string,
+  firstPassOutput: string,
+): Promise<{ config: Record<string, any> | null; cost: number }> {
+  // Summarize what was found in the first pass
+  const chunkSummary = firstPassOutput
+    .split('\n')
+    .filter(l => l.match(/^\[(GOAL|CONSTRAINT|FACT|DECISION|RISK)\]/))
+    .slice(0, 15)
+    .join('\n');
 
+  const prompt = `You already analyzed this project and found these facts:
+${chunkSummary}
+
+Now use Glob and Read to check CI config, linter config, test config, and any build files. Then output a JSON configuration for this specific project inside a code fence.
+
+The JSON must have these fields, filled in with specifics from THIS project (not generic advice):
+
+\`\`\`json
+{
+  "projectType": "e.g. typescript-library",
+  "primaryLanguages": ["typescript"],
+  "ignorePatterns": ["dist/**", "coverage/**"],
+  "planDirectories": [".claude/plans"],
+  "gitHistoryDepth": 50,
+  "claudeInstructions": [
+    "Specific instruction referencing an actual file or tool in this project"
+  ],
+  "reviewCriteria": [
+    "Specific review criterion based on actual project conventions"
+  ],
+  "preEditChecks": [
+    "Specific pre-edit check referencing actual project structure"
+  ]
+}
+\`\`\`
+
+Output ONLY the JSON code fence after reading the files. Be specific — reference actual files.`;
+
+  let configText = '';
+  let cost = 0;
+
+  try {
+    for await (const msg of query({
+      prompt,
+      options: {
+        cwd: repoPath,
+        maxTurns: 10,
+        allowedTools: ['Read', 'Glob', 'Grep', 'Bash'],
+        model,
+      },
+    })) {
+      if (msg.type === 'assistant' && (msg as any).message?.content) {
+        for (const block of (msg as any).message.content) {
+          if (block.type === 'text' && block.text) {
+            configText += block.text + '\n';
+          }
+        }
+      }
+      if (msg.type === 'result') {
+        cost = (msg as any).total_cost_usd || 0;
+      }
+    }
+  } catch {
+    // Config extraction is best-effort
+  }
+
+  return { config: parseConfigFromText(configText), cost };
+}
+
+function buildBootstrapPrompt(additionalFiles?: string[]): string {
   return `You are analyzing a software project to extract its key goals, constraints, architectural decisions, and facts.
 
 Your task:
-1. Use Glob to discover the project structure (find key config files, source directories)
-2. Read the most important files: README, package.json (or equivalent), main config files, CLAUDE.md if it exists
-3. Read 2-3 key source files to understand the architecture
-${extraFileInstructions}
+1. Use Glob to discover the project structure
+2. Read the most important files:
+   - README, package.json / pyproject.toml / Cargo.toml / go.mod (whichever exists)
+   - CI/CD config (.github/workflows/*.yml, .gitlab-ci.yml, Jenkinsfile, etc.)
+   - Linter/formatter config (.eslintrc, ruff.toml, .prettierrc, etc.)
+   - Test config (vitest.config, jest.config, pytest.ini, etc.)
+   - CLAUDE.md if it exists
+   - Any docs/ADR/architecture documents
+3. Read 2-3 key source files to understand the code architecture
+${additionalFiles?.length ? `4. Also read: ${additionalFiles.join(', ')}` : ''}
 
-After reading, output a structured analysis using EXACTLY this format. Each chunk must be on its own line, starting with a tag:
+After reading, output knowledge chunks using EXACTLY this format (one per line):
 
-[GOAL] <description of a project goal>
-[CONSTRAINT] <description of a constraint or requirement>
-[FACT] <description of an architectural or technical fact>
-[DECISION] <description of a design decision and its rationale>
-[RISK] <description of a potential risk or concern>
+[GOAL] description
+FILES: file1, file2
 
-For each chunk, on the NEXT line, list the related files:
-FILES: <comma-separated list of file paths>
+[CONSTRAINT] description
+FILES: file1, file2
 
-Example:
-[GOAL] Provide a REST API for user management with CRUD operations
-FILES: src/routes/users.ts, src/models/user.ts
+[FACT] description
+FILES: file1
 
-[CONSTRAINT] All database queries must use parameterized statements to prevent SQL injection
-FILES: src/db/queries.ts
+[DECISION] description and rationale
+FILES: file1
 
-[FACT] The project uses TypeScript with strict mode, targeting ES2022
-FILES: tsconfig.json, package.json
+[RISK] description
+FILES: file1
 
-Output 10-20 chunks covering the most important aspects of the project. Be specific and reference actual code/config you read.`;
+Types: GOAL, CONSTRAINT, FACT, DECISION, RISK, ASSUMPTION
+
+Produce 10-20 chunks. Be specific — reference actual code, configs, and patterns you read. Each chunk on its own line, FILES on the next line.`;
 }
 
 /** Exported for testing */
@@ -249,4 +349,146 @@ export function parseChunksFromText(text: string): Array<{
   }
 
   return chunks;
+}
+
+/** Parse a JSON config block from agent output. Tries multiple formats. Exported for testing. */
+export function parseConfigFromText(text: string): Record<string, any> | null {
+  // Try [CONFIG] tag format
+  const tagMatch = text.match(/\[CONFIG\]\s*\n(\{[\s\S]*?\n\})/);
+  if (tagMatch) {
+    try { return JSON.parse(tagMatch[1]); } catch {}
+  }
+
+  // Try ```json code fence
+  const fenceMatch = text.match(/```json\s*\n(\{[\s\S]*?\})\s*\n```/);
+  if (fenceMatch) {
+    try { return JSON.parse(fenceMatch[1]); } catch {}
+  }
+
+  // Try bare ``` code fence
+  const bareFenceMatch = text.match(/```\s*\n(\{[\s\S]*?\})\s*\n```/);
+  if (bareFenceMatch) {
+    try { return JSON.parse(bareFenceMatch[1]); } catch {}
+  }
+
+  // Try finding any JSON object with projectType key
+  const jsonMatch = text.match(/(\{[^{}]*"projectType"[\s\S]*?\n\})/);
+  if (jsonMatch) {
+    try { return JSON.parse(jsonMatch[1]); } catch {}
+  }
+
+  return null;
+}
+
+/** Apply the bootstrap config to the project: update CLAUDE.md and gad config. */
+export function applyBootstrapConfig(
+  gad: Gad,
+  config: Record<string, any>,
+  projectPath: string,
+): void {
+  // 1. Update .claude/CLAUDE.md with project-specific instructions
+  const claudeDir = join(projectPath, '.claude');
+  const claudeMdPath = join(claudeDir, 'CLAUDE.md');
+
+  let content = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf-8') : '';
+
+  // Remove any existing gad section (between ## gad markers)
+  content = content.replace(/## gad -- File Modification Tracking[\s\S]*?(?=\n## |\n*$)/, '').trim();
+
+  // Build project-specific section
+  const gadSection = buildProjectSpecificClaudeMd(config);
+  content = content ? `${content}\n\n${gadSection}` : gadSection;
+
+  mkdirSync(claudeDir, { recursive: true });
+  writeFileSync(claudeMdPath, content);
+
+  // 2. Update gad config with discovered ignore patterns
+  if (config.ignorePatterns) {
+    const gadConfigPath = join(projectPath, '.gad', 'config.json');
+    if (existsSync(gadConfigPath)) {
+      const gadConfig = JSON.parse(readFileSync(gadConfigPath, 'utf-8'));
+      const existingIgnores = new Set(gadConfig.ignorePatterns || []);
+      for (const pattern of config.ignorePatterns) {
+        existingIgnores.add(pattern);
+      }
+      gadConfig.ignorePatterns = [...existingIgnores];
+      if (config.planDirectories) {
+        gadConfig.planDirectories = config.planDirectories;
+      }
+      writeFileSync(gadConfigPath, JSON.stringify(gadConfig, null, 2));
+    }
+  }
+}
+
+/** Build the project-specific gad section for CLAUDE.md. Exported for testing. */
+export function buildProjectSpecificClaudeMd(config: Record<string, any>): string {
+  let md = `## gad -- File Modification Tracking
+
+This project uses gad to track all agentic file modifications in \`.gad/gad.db\` (SQLite).
+`;
+
+  // Project-specific pre-edit checks
+  if (config.preEditChecks?.length) {
+    md += `\n### Before modifying code\n\n`;
+    for (const check of config.preEditChecks) {
+      md += `- ${check}\n`;
+    }
+  }
+
+  // Project-specific instructions
+  if (config.claudeInstructions?.length) {
+    md += `\n### Project-specific rules\n\n`;
+    for (const instruction of config.claudeInstructions) {
+      md += `- ${instruction}\n`;
+    }
+  }
+
+  // Review criteria
+  if (config.reviewCriteria?.length) {
+    md += `\n### Review criteria\n\n`;
+    md += `When reviewing changes in this project, check:\n`;
+    for (const criterion of config.reviewCriteria) {
+      md += `- ${criterion}\n`;
+    }
+  }
+
+  // Standard SQL queries (keep these)
+  md += `
+### Querying gad
+
+\`\`\`bash
+# Active constraints on a file
+sqlite3 -header -column .gad/gad.db "
+SELECT sc.chunk_type, sc.content
+FROM semantic_chunks sc
+JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
+WHERE sc.chunk_type = 'constraint'
+  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH');"
+
+# What was changed recently
+sqlite3 -header -column .gad/gad.db "
+SELECT tcm.file_path, tcm.mutation_type, tc.started_at
+FROM tool_call_mutations tcm
+JOIN tool_calls tc ON tcm.tool_call_id = tc.id
+ORDER BY tc.started_at DESC LIMIT 10;"
+
+# Active semantic chunks
+sqlite3 .gad/gad.db "SELECT chunk_type, content FROM semantic_chunks
+WHERE content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+ORDER BY chunk_type;"
+\`\`\`
+`;
+
+  // Plugin reference
+  md += `
+### Commands
+
+\`/plugin install ~/gad/plugin\` adds:
+- \`/gad-review\` -- review changes against constraints
+- \`/plan-review\` -- build constraint map before changes
+- \`/gad-status\`, \`/gad-history\`, \`/gad-context\`
+`;
+
+  return md;
 }

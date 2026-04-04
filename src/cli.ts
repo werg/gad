@@ -68,6 +68,19 @@ async function main() {
         if (result.sessionsImported > 0) console.log(`  \u2713 ${result.sessionsImported} sessions imported`);
         if (result.gitVersionsBackfilled > 0) console.log(`  \u2713 ${result.gitVersionsBackfilled} git versions backfilled`);
         if (result.chunksCreated > 0) console.log(`  \u2713 ${result.chunksCreated} semantic chunks created`);
+
+        if (result.bootstrapConfig) {
+          const cfg = result.bootstrapConfig;
+          console.log('');
+          console.log('  Project configuration discovered:');
+          if (cfg.projectType) console.log(`    Project type: ${cfg.projectType}`);
+          if (cfg.primaryLanguages?.length) console.log(`    Languages: ${cfg.primaryLanguages.join(', ')}`);
+          if (cfg.claudeInstructions?.length) console.log(`    Claude instructions: ${cfg.claudeInstructions.length}`);
+          if (cfg.reviewCriteria?.length) console.log(`    Review criteria: ${cfg.reviewCriteria.length}`);
+          if (cfg.preEditChecks?.length) console.log(`    Pre-edit checks: ${cfg.preEditChecks.length}`);
+          if (cfg.ignorePatterns?.length) console.log(`    Ignore patterns: ${cfg.ignorePatterns.length}`);
+          console.log('    CLAUDE.md updated with project-specific instructions.');
+        }
       }
 
       // Summary
@@ -257,6 +270,19 @@ async function main() {
         console.log(`  Chunks created: ${result.chunks.length}`);
         console.log(`  Files analyzed: ${result.filesAnalyzed}`);
         console.log(`  Cost: $${result.cost.toFixed(4)}`);
+
+        if (result.config) {
+          console.log('');
+          console.log('  Project configuration discovered:');
+          if (result.config.projectType) console.log(`    Project type: ${result.config.projectType}`);
+          if (result.config.primaryLanguages?.length) console.log(`    Languages: ${result.config.primaryLanguages.join(', ')}`);
+          if (result.config.claudeInstructions?.length) console.log(`    Claude instructions: ${result.config.claudeInstructions.length}`);
+          if (result.config.reviewCriteria?.length) console.log(`    Review criteria: ${result.config.reviewCriteria.length}`);
+          if (result.config.preEditChecks?.length) console.log(`    Pre-edit checks: ${result.config.preEditChecks.length}`);
+          if (result.config.ignorePatterns?.length) console.log(`    Ignore patterns: ${result.config.ignorePatterns.length}`);
+          console.log('    CLAUDE.md updated with project-specific instructions.');
+        }
+
         console.log('Done.');
       } catch (err) {
         console.error('Bootstrap failed:', err instanceof Error ? err.message : String(err));

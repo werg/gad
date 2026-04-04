@@ -1,4 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createTestGad } from '../helpers/test-gad.js';
 
 describe('Semantic Bootstrap', () => {
@@ -54,11 +56,15 @@ describe('Semantic Bootstrap', () => {
     console.log(`  Chunks created: ${result.chunks.length}`);
     console.log(`  Files analyzed: ${result.filesAnalyzed}`);
     console.log(`  Cost: $${result.cost.toFixed(4)}`);
+    console.log(`  Config: ${result.config ? 'present' : 'null'}`);
 
     // Verify chunks were created
     expect(result.chunks.length).toBeGreaterThan(0);
     expect(result.sessionId).toBeTruthy();
     expect(result.filesAnalyzed).toBeGreaterThan(0);
+
+    // Verify the result has a config field (may or may not be populated by the agent)
+    expect(result).toHaveProperty('config');
 
     // Verify chunks are in the database
     const activeChunks = ctx.gad.getActiveChunks();
@@ -79,6 +85,27 @@ describe('Semantic Bootstrap', () => {
     // Verify session was recorded
     const sessions = ctx.gad.sessions.getSessions();
     expect(sessions.length).toBeGreaterThanOrEqual(1);
+
+    // If config was produced, verify CLAUDE.md was updated
+    if (result.config) {
+      const claudeMdPath = join(ctx.repoPath, '.claude', 'CLAUDE.md');
+      expect(existsSync(claudeMdPath)).toBe(true);
+      const claudeContent = readFileSync(claudeMdPath, 'utf-8');
+      expect(claudeContent).toContain('## gad -- File Modification Tracking');
+
+      // Check for project-specific sections if the config has them
+      if (result.config.claudeInstructions?.length) {
+        expect(claudeContent).toContain('### Project-specific rules');
+      }
+      if (result.config.reviewCriteria?.length) {
+        expect(claudeContent).toContain('### Review criteria');
+      }
+      if (result.config.preEditChecks?.length) {
+        expect(claudeContent).toContain('### Before modifying code');
+      }
+
+      console.log(`  CLAUDE.md updated with project-specific config`);
+    }
   }, 120_000);
 
   it('should parse chunk format from agent output', async () => {
@@ -97,5 +124,7 @@ describe('Semantic Bootstrap', () => {
     // Should not crash, even if few/no chunks extracted
     expect(result.sessionId).toBeTruthy();
     expect(result.cost).toBeGreaterThanOrEqual(0);
+    // config field should exist (may be null for minimal projects)
+    expect(result).toHaveProperty('config');
   }, 120_000);
 });
