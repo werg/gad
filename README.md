@@ -2,248 +2,178 @@
 
 Track agentic file modifications in SQLite with AST parsing and semantic review.
 
-## Install
+## Quick start
+
+Run this in your project directory. Claude Code will clone gad, install it,
+set up tracking, and walk you through the options:
 
 ```bash
-git clone <repo-url> ~/gad
-cd ~/gad
-npm install
-npm link
+claude "Read https://raw.githubusercontent.com/werg/gad/main/INSTALL.md and follow the steps to install gad and set up this project. Ask me before running the bootstrap or installing the plugin."
 ```
 
-This puts `gad` and `gad-daemon` on your PATH.
+That's it. The agent handles cloning, `npm install`, `npm link`, `gad init`,
+hook configuration, and explains what was set up.
+
+## Manual install
+
+If you prefer to do it yourself:
 
 ```bash
-gad help          # verify installation
-```
+# 1. Clone and install
+git clone https://github.com/werg/gad.git ~/gad
+cd ~/gad && npm install && npm link
 
-## Set up a project
-
-```bash
+# 2. Set up any project
 cd ~/myproject
 gad init                    # snapshot files, import sessions, install hooks
 gad init --bootstrap        # also populate semantic graph ($0.05-0.15)
+
+# 3. Optional: install plugin for slash commands
+# In a Claude Code session:
+# /plugin install ~/gad/plugin
 ```
 
-This creates:
+## What gets installed
 
-- `.gad/` -- SQLite database (`gad.db`) and content-addressed blob store
-- `.claude/settings.local.json` -- hooks for automatic tracking via `gad-daemon`
-- `.claude/CLAUDE.md` -- gad context and SQL queries for the agent
+`gad init` creates three things in your project:
 
-### Optional: install the plugin for slash commands
+| What | Where | Purpose |
+|------|-------|---------|
+| **Database** | `.gad/gad.db` | SQLite DB with content-addressed blob store |
+| **Hooks** | `.claude/settings.local.json` | PreToolUse/PostToolUse hooks via `gad-daemon` |
+| **Agent context** | `.claude/CLAUDE.md` | SQL queries and instructions for the agent |
 
-In a Claude Code session:
+Hooks record every tool call automatically. The daemon starts on first
+hook invocation and shuts down after 30 minutes of inactivity.
 
-```
-/plugin install ~/gad/plugin
-```
+## What gad tracks
 
-This adds `/gad-status`, `/gad-history`, and `/gad-context` commands.
+Every Read, Edit, Write, Bash, Grep, Glob, and Agent tool call is recorded:
 
-## How it works
+- **File versions** — content-addressed by SHA-256, every snapshot stored
+- **Reads** — exactly what was returned to the agent's context
+- **Mutations** — before/after hashes, exact old_string/new_string for edits
+- **Sessions** — full conversation turns with token counts
+- **Plans** — immutable snapshots with supersedence chains
+- **Parsed structures** — tree-sitter AST nodes (functions, classes, etc.)
+- **Semantic chunks** — goals, constraints, facts, decisions, risks with relations
 
-```
-Claude Code / Agents SDK
-         |
-    hook fires (PreToolUse / PostToolUse)
-         |
-    gad-daemon (long-lived process, Unix socket)
-         |
-    Gad library (FileTracker, ToolCallTracker, SessionTracker, ...)
-         |
-    SQLite (WAL mode) + CAS blob store + tree-sitter
-```
+## Slash commands
 
-Hooks in `.claude/settings.local.json` call `gad-daemon hook pre` and `gad-daemon hook post`.
-The daemon auto-starts on first hook invocation and keeps the database connection and tree-sitter
-caches alive across tool calls. Each repo gets its own daemon instance at `.gad/gad.sock`.
+Install the plugin (`/plugin install ~/gad/plugin`) to get:
+
+| Command | What it does |
+|---------|-------------|
+| `/gad-review [session\|files]` | Review changes: verify reads-before-writes, check constraints, check completeness |
+| `/plan-review [files\|description]` | Build a constraint map before implementing changes |
+| `/gad-status` | Show tracking summary |
+| `/gad-history <file>` | Show version history for a file |
+| `/gad-context <file>` | Show what was read before changes to a file |
 
 ## Querying
 
-All data lives in `.gad/gad.db`. Query with `gad query` or `sqlite3` directly.
+All data lives in `.gad/gad.db`. Query with `gad query` or `sqlite3`:
 
 ```bash
-# CLI
 gad query "SELECT path, current_hash FROM tracked_files LIMIT 10"
-
-# sqlite3
 sqlite3 .gad/gad.db "SELECT * FROM sessions ORDER BY started_at DESC LIMIT 5"
 ```
 
 ### Key queries
 
-**What files are tracked?**
 ```sql
-SELECT path, current_hash, is_deleted FROM tracked_files ORDER BY path;
-```
-
-**What was read before the last edit?**
-```sql
+-- What was read before the last edit?
 SELECT tcr.file_path, tcr.read_type, tc.tool_name
 FROM tool_call_reads tcr
 JOIN tool_calls tc ON tcr.tool_call_id = tc.id
 WHERE tc.session_id = (SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1)
   AND tc.id < (SELECT id FROM tool_calls WHERE is_mutation = 1 ORDER BY id DESC LIMIT 1)
 ORDER BY tc.id;
-```
 
-**Mutations to a file:**
-```sql
-SELECT tcm.mutation_type, tcm.old_string, tcm.new_string, tc.started_at
-FROM tool_call_mutations tcm
-JOIN tool_calls tc ON tcm.tool_call_id = tc.id
-WHERE tcm.file_path = 'src/auth.ts'
-ORDER BY tc.started_at;
-```
-
-**Semantic chunks (goals, constraints, facts):**
-```sql
-SELECT chunk_type, content FROM semantic_chunks ORDER BY first_seen_at;
-```
-
-**Chunks related to a file:**
-```sql
+-- Active constraints on a file
 SELECT sc.chunk_type, sc.content
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-WHERE sr.target_type = 'blob'
-  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'src/auth.ts');
+WHERE sc.chunk_type = 'constraint'
+  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
+  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH');
+
+-- Mutations to a file
+SELECT tcm.mutation_type, tcm.old_string, tcm.new_string, tc.started_at
+FROM tool_call_mutations tcm
+JOIN tool_calls tc ON tcm.tool_call_id = tc.id
+WHERE tcm.file_path = 'PATH'
+ORDER BY tc.started_at;
 ```
 
-See [QUERY_COOKBOOK.md](QUERY_COOKBOOK.md) for more SQL patterns.
+See [QUERY_COOKBOOK.md](QUERY_COOKBOOK.md) for 10 more SQL patterns.
+
+## How it works
+
+```
+Claude Code session
+     |
+  hook fires (PreToolUse / PostToolUse)
+     |
+  gad-daemon hook pre/post  (reads JSON from stdin)
+     |
+  gad-daemon (long-lived, Unix socket at .gad/gad.sock)
+     |
+  Gad library → SQLite (WAL) + CAS blob store + tree-sitter
+```
+
+The daemon auto-starts on first hook call, keeps the database and parser
+caches alive, and exits after 30 minutes of inactivity. Each repo gets its
+own daemon instance.
 
 ## Library API
 
 ```typescript
 import { Gad } from 'gad';
 
-// Initialize (creates .gad/)
-const gad = Gad.init('/path/to/repo', {
-  trackPatterns: ['src/**/*.ts'],
-  ignorePatterns: ['.git/**', '.gad/**', 'node_modules/**'],
-});
-
-// Or open existing
-const gad = Gad.open('/path/to/repo');
-
-// File tracking
-const version = gad.snapshotFile('src/main.ts', { sessionId: session.id });
-const tracked = gad.getTrackedFiles();
+const gad = Gad.init('/path/to/repo');
+const version = gad.snapshotFile('src/main.ts');
 const history = gad.getFileHistory('src/main.ts');
-const content = gad.getFileContent(version.contentHash);
-
-// Sessions and tool calls
-const session = gad.createSession({ source: 'manual' });
-const handle = gad.beginToolCall({
-  sessionId: session.id,
-  toolName: 'Edit',
-  parameters: { file_path: 'src/auth.ts' },
-  isMutation: true,
-});
-handle.recordRead({ readType: 'file', filePath: 'src/auth.ts', contentHash: hash });
-handle.recordMutation({ filePath: 'src/auth.ts', beforeHash, afterHash, mutationType: 'edit' });
-handle.complete('Edit applied');
-
-// Semantic graph
-const chunk = gad.createChunk({
-  content: 'Auth must use async token fetching',
-  chunkType: 'constraint',
-  attribution: 'user',
-});
-gad.relateChunk(chunk.contentHash, 'blob', fileContentHash);
-
-// Tree-sitter parsing
-const structures = await gad.parseFileVersion({
-  filePath: 'src/auth.ts',
-  contentHash: version.contentHash,
-  content: fileContent,
-});
-const functions = gad.getStructures(contentHash, { nodeTypes: ['function_declaration'] });
-
-// Raw SQL
-const rows = gad.query('SELECT * FROM sessions LIMIT 5');
-
+const chunk = gad.createChunk({ content: 'Must use parameterized queries', chunkType: 'constraint' });
+gad.relateChunk(chunk.contentHash, 'blob', version.contentHash);
+const activeConstraints = gad.getActiveChunks({ chunkTypes: ['constraint'] });
+const graph = gad.walkDependencies(chunk.contentHash, { maxDepth: 3 });
 gad.close();
 ```
 
-## Agents SDK integration
+## Customizing
 
-```typescript
-import { query } from '@anthropic-ai/claude-agent-sdk';
-import { Gad } from 'gad';
+gad is designed to be cloned and modified:
 
-const gad = Gad.open('/path/to/repo');
-const hooks = gad.createAgentHooks();
-
-for await (const msg of query({
-  prompt: 'Refactor the auth module',
-  options: {
-    hooks: hooks.sdkHooks,
-    allowedTools: ['Read', 'Edit', 'Write', 'Bash', 'Grep', 'Glob'],
-  },
-})) {
-  hooks.recordMessage(msg);
-}
-
-hooks.close();
-gad.close();
-```
+- **Skills** — edit `plugin/skills/gad-review/SKILL.md` to change review workflows
+- **Commands** — edit `plugin/commands/*.md` to modify slash commands
+- **Schema** — add migrations in `src/db/migrations/` (skills update in same commit)
+- **Hooks** — edit `plugin/hooks/hook.mjs` to change what gets tracked
+- **Bootstrap** — edit `src/bootstrap.ts` to change semantic graph population
 
 ## CLI reference
 
 ```
-gad init [patterns...]       Initialize tracking + install hooks
-  --no-snapshot              Skip initial file snapshot
-  --no-import                Skip session import, git replay, and parsing
+gad init                     Initialize + install hooks + import history
   --bootstrap                Also populate semantic graph
+  --no-snapshot              Skip file snapshot
+  --no-import                Skip session import and git replay
 
 gad status                   Show tracking status
 gad snapshot [patterns...]   Snapshot files
 gad parse                    Parse files with tree-sitter
-
 gad import sessions          Import Claude Code session logs
 gad import git-history       Backfill from git history
-
-gad bootstrap [files...]     Populate semantic graph via agent
-  --model <model>            Model to use (default: claude-haiku-4-5-20251001)
-  --max-turns <n>            Max agent turns (default: 15)
-
-gad query "SQL"              Query the gad database
+gad bootstrap                Populate semantic graph via agent
+gad query "SQL"              Query the database
 gad setup-hooks              Install hooks in current project
-gad help                     Show this help
+gad help                     Show help
 ```
 
 ## Development
 
 ```bash
-npm test                 # unit + integration tests
-npm run test:unit        # unit tests only
-npm run test:integration # integration tests
-npm run test:sdk         # Agents SDK tests (needs API key)
-npm run test:cli         # CLI hook + daemon tests
-npm run test:all         # all test suites
+npm test                 # unit + integration (443 tests)
+npm run test:all         # all 549 tests across 5 levels
 npm run build            # build with tsup (CJS + ESM)
-```
-
-### Project structure
-
-```
-src/
-  gad.ts                 # Main Gad class
-  cli.ts                 # gad CLI
-  setup.ts               # Hook and CLAUDE.md installation
-  db/                    # SQLite database, migrations
-  cas/                   # Content-addressed blob store
-  tracking/              # File, session, tool call, plan trackers
-  parsing/               # Tree-sitter AST parsing
-  semantic/              # Chunk store and graph
-  hooks/                 # Claude Code and Agents SDK hooks
-  daemon/                # Long-lived daemon (Unix socket)
-  ingest/                # JSONL session log parser
-  git/                   # Git context helpers
-plugin/
-  hooks/                 # Plugin hook scripts
-  skills/                # Plugin skills (gad-context)
-  commands/              # Slash commands (gad-status, gad-history, gad-context)
 ```
