@@ -21,25 +21,27 @@ skills and commands will need it.
 
 ### Step 2: Clone gad
 
-Check if gad is already cloned:
+Check if gad is already cloned. Look for it in common locations or ask the
+user where they'd like it:
 ```bash
-ls ~/gad/package.json 2>/dev/null
+# Check common locations
+ls ~/gad/package.json 2>/dev/null || ls ~/.local/share/gad/package.json 2>/dev/null
 ```
 
-If not, clone it:
+If not found, clone it (let the user choose the location, default to `~/gad`):
 ```bash
-git clone https://github.com/werg/gad.git ~/gad
+git clone https://github.com/werg/gad.git <chosen-path>
 ```
 
 If already present, pull latest:
 ```bash
-cd ~/gad && git pull
+cd <gad-dir> && git pull
 ```
 
 ### Step 3: Install dependencies and link globally
 
 ```bash
-cd ~/gad && npm install && npm link
+cd <gad-dir> && npm install && npm link
 ```
 
 Verify the CLI is available:
@@ -104,13 +106,18 @@ Ask the user:
 > `/gad-review`, `/plan-review`, `/gad-status`, `/gad-history`, and
 > `/gad-context` slash commands. You can also install it later."
 
-If yes, tell them to type:
+If yes, tell them to type these two commands in Claude Code (the exact
+path is printed by `gad init`):
 ```
-/plugin install ~/gad/plugin
+/plugin marketplace add <gad-dir>
+/plugin install gad
 ```
 
-Note: this must be run interactively in Claude Code — you cannot run it
-as a Bash command.
+The first command registers the gad repo as a plugin marketplace.
+The second installs the plugin from it.
+
+Note: these must be run interactively in Claude Code — you cannot run them
+as Bash commands.
 
 ### Step 7: Verify the setup
 
@@ -153,8 +160,8 @@ Useful next steps:
 npm prefix -g
 # Ensure it's in PATH
 export PATH="$(npm prefix -g)/bin:$PATH"
-# Or re-link
-cd ~/gad && npm link
+# Or re-link from wherever gad is cloned
+cd <gad-dir> && npm link
 ```
 
 **`gad-daemon hook: command not found` in hook errors**

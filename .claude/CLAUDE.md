@@ -80,7 +80,7 @@ FROM file_versions WHERE path = 'PATH' ORDER BY recorded_at DESC LIMIT 10;"
 
 ### Plugin
 
-`/plugin install ~/gad/plugin` adds slash commands:
+Install the gad plugin (`/plugin marketplace add <gad-dir>` then `/plugin install gad`) for:
 - `/gad-review [session|files]` -- review changes against constraints and goals
 - `/plan-review [files|description]` -- build a constraint map before implementing
 - `/gad-status` -- tracking summary

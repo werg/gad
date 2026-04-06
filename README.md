@@ -19,9 +19,9 @@ hook configuration, and explains what was set up.
 If you prefer to do it yourself:
 
 ```bash
-# 1. Clone and install
-git clone https://github.com/werg/gad.git ~/gad
-cd ~/gad && npm install && npm link
+# 1. Clone and install (pick any location)
+git clone https://github.com/werg/gad.git /path/to/gad
+cd /path/to/gad && npm install && npm link
 
 # 2. Set up any project
 cd ~/myproject
@@ -29,8 +29,9 @@ gad init                    # snapshot files, import sessions, install hooks
 gad init --bootstrap        # also populate semantic graph ($0.05-0.15)
 
 # 3. Optional: install plugin for slash commands
-# In a Claude Code session:
-# /plugin install ~/gad/plugin
+# In a Claude Code session, `gad init` prints the exact commands, e.g.:
+# /plugin marketplace add /path/to/gad
+# /plugin install gad
 ```
 
 ## What gets installed
@@ -60,7 +61,7 @@ Every Read, Edit, Write, Bash, Grep, Glob, and Agent tool call is recorded:
 
 ## Slash commands
 
-Install the plugin (`/plugin install ~/gad/plugin`) to get:
+Install the plugin (run `/plugin marketplace add /path/to/gad` then `/plugin install gad` — `gad init` prints the exact commands) to get:
 
 | Command | What it does |
 |---------|-------------|

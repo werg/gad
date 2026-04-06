@@ -241,21 +241,23 @@ describe('buildProjectSpecificClaudeMd', () => {
     expect(md).toContain('### Before modifying code');
     expect(md).toContain('### Project-specific rules');
     expect(md).toContain('### Review criteria');
-    expect(md).toContain('### Querying gad');
-    expect(md).toContain('### Commands');
+    expect(md).toContain('### When planning changes');
+    expect(md).toContain('### Plugin');
   });
 
-  it('should always include the SQL queries section', () => {
+  it('should always include the narrative guide sections', () => {
     const md = buildProjectSpecificClaudeMd({});
-    expect(md).toContain('### Querying gad');
+    expect(md).toContain('### When planning changes');
+    expect(md).toContain('### When reviewing changes');
+    expect(md).toContain('### Quick reference');
     expect(md).toContain('sqlite3');
     expect(md).toContain('semantic_chunks');
   });
 
-  it('should always include the commands section', () => {
+  it('should always include the plugin section', () => {
     const md = buildProjectSpecificClaudeMd({});
-    expect(md).toContain('### Commands');
-    expect(md).toContain('/plugin install ~/gad/plugin');
+    expect(md).toContain('### Plugin');
+    expect(md).toContain('/plugin install gad');
     expect(md).toContain('/gad-review');
   });
 

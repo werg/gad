@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-function getGadRepoRoot(): string {
+export function getGadRepoRoot(): string {
   return resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
 }
 
@@ -44,7 +44,7 @@ export function setupHooks(opts?: {
   const hasDaemon = isCommandAvailable('gad-daemon');
   if (!hasDaemon) {
     warnings.push(
-      'gad-daemon not found on PATH. Run `cd ~/gad && npm link` to fix this.'
+      `gad-daemon not found on PATH. Run \`cd ${gadRepoRoot} && npm link\` to fix this.`
     );
   }
 
@@ -206,7 +206,7 @@ FROM file_versions WHERE path = 'PATH' ORDER BY recorded_at DESC LIMIT 10;"
 
 ### Plugin
 
-\`/plugin install ~/gad/plugin\` adds slash commands:
+Install the gad plugin (\`/plugin marketplace add ${getGadRepoRoot()}\` then \`/plugin install gad\`) for slash commands:
 - \`/gad-review [session|files]\` -- review changes against constraints and goals
 - \`/plan-review [files|description]\` -- build a constraint map before implementing
 - \`/gad-status\` -- tracking summary

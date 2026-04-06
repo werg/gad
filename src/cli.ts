@@ -2,7 +2,7 @@ import { resolve, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { Gad } from './gad.js';
 import { getRepoRoot } from './git/context.js';
-import { setupHooks } from './setup.js';
+import { setupHooks, getGadRepoRoot } from './setup.js';
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -99,7 +99,8 @@ async function main() {
 
       console.log('');
       console.log('  Optional: install the plugin for slash commands:');
-      console.log('    /plugin install ~/gad/plugin');
+      console.log(`    /plugin marketplace add ${getGadRepoRoot()}`);
+      console.log('    /plugin install gad');
 
       gad.close();
       break;
@@ -338,7 +339,8 @@ async function main() {
       if (result.pluginPath) {
         console.log('');
         console.log(`  Optional: install the plugin for slash commands:`);
-        console.log(`    /plugin install ${result.pluginPath}`);
+        console.log(`    /plugin marketplace add ${getGadRepoRoot()}`);
+        console.log(`    /plugin install gad`);
       }
 
       console.log('');
@@ -351,7 +353,7 @@ async function main() {
       console.log(`gad -- track agentic file modifications
 
 Install:
-  git clone <repo> ~/gad && cd ~/gad && npm install && npm link
+  git clone https://github.com/werg/gad.git <dir> && cd <dir> && npm install && npm link
 
 Commands:
   gad init [patterns...]       Initialize tracking + install hooks
