@@ -14,6 +14,12 @@ import { TreeSitterParser } from './parsing/parser.js';
 import { ChunkStore } from './semantic/chunk-store.js';
 import { SemanticGraph } from './semantic/graph.js';
 import { JsonlParser } from './ingest/jsonl-parser.js';
+import {
+  packVector,
+  unpackVector,
+  topKBySimilarity,
+  type Embedder,
+} from './semantic/embeddings.js';
 import { getCurrentBranch, getCurrentCommit, getChangedFilesSince, getGitLog, isGitRepo, getTrackedGitFiles, getClaudeCodeProjectDir } from './git/context.js';
 import { getSupportedLanguages } from './parsing/languages.js';
 import { createClaudeCodeHooks } from './hooks/claude-code.js';
@@ -298,21 +304,17 @@ export class Gad {
   }
 
   // Semantic graph
-  /** Create a semantic chunk (upsert by content hash) with optional relations and provenance. */
+  /** Create a topical signpost (semantic chunk). Upsert by content hash;
+   * optional topic_label, attribution, mentions, and relations. */
   createChunk(params: {
     content: string;
-    chunkType?: string;
+    topicLabel?: string;
     attribution?: string;
     sourceSessionId?: string;
     sourceTurnId?: number;
     relations?: Array<{ targetType: string; targetHash: string }>;
   }): SemanticChunk {
     return this.chunks.createChunk(params);
-  }
-
-  /** Record that one semantic chunk supersedes another. Supports fan-out. */
-  supersedeChunk(oldHash: string, newHash: string): void {
-    this.chunks.supersedeChunk(oldHash, newHash);
   }
 
   /** Add a relation from a semantic chunk to a target (by content hash or ID). */
@@ -323,14 +325,14 @@ export class Gad {
   /** BFS traversal of the semantic dependency graph from a starting chunk. */
   walkDependencies(
     startHash: string,
-    opts?: { maxDepth?: number; targetTypes?: string[]; includeSuperseded?: boolean },
+    opts?: { maxDepth?: number; targetTypes?: string[] },
   ): DependencyGraph {
     return this.semantic.walkDependencies(startHash, opts);
   }
 
-  /** Get all non-superseded semantic chunks, with optional filters. */
-  getActiveChunks(opts?: { chunkTypes?: string[]; attribution?: string; since?: string }): SemanticChunk[] {
-    return this.chunks.getActiveChunks(opts);
+  /** List semantic chunks (topical signposts), with optional filters. */
+  listChunks(opts?: { attribution?: string; since?: string }): SemanticChunk[] {
+    return this.chunks.listChunks(opts);
   }
 
   /** Get all provenance mentions for a semantic chunk. */
@@ -338,19 +340,115 @@ export class Gad {
     return this.chunks.getChunkMentions(chunkHash);
   }
 
-  /** Follow the supersedence chain for a chunk in both directions. */
-  getChunkChain(chunkHash: string): SemanticChunk[] {
-    return this.chunks.getChunkChain(chunkHash);
-  }
-
   /** Get all semantic chunks related to a target. */
-  getChunksFor(targetType: string, targetHash: string, opts?: { chunkTypes?: string[]; includeSuperseded?: boolean }): SemanticChunk[] {
-    return this.semantic.getChunksFor(targetType, targetHash, opts);
+  getChunksFor(targetType: string, targetHash: string): SemanticChunk[] {
+    return this.semantic.getChunksFor(targetType, targetHash);
   }
 
   /** Get all relations for a semantic chunk. */
   getRelationsFor(chunkHash: string): SemanticRelation[] {
     return this.semantic.getRelationsFor(chunkHash);
+  }
+
+  // Embeddings
+  /** Upsert a chunk embedding for a given model. */
+  upsertChunkEmbedding(params: {
+    chunkHash: string;
+    model: string;
+    dim: number;
+    vector: Buffer;
+  }): void {
+    this.chunks.upsertChunkEmbedding(params);
+  }
+
+  /** Upsert a turn embedding for a given model. */
+  upsertTurnEmbedding(params: {
+    turnId: number;
+    model: string;
+    dim: number;
+    vector: Buffer;
+  }): void {
+    this.chunks.upsertTurnEmbedding(params);
+  }
+
+  /**
+   * Embed a single text and store the vector against a chunk hash. Convenience
+   * over `upsertChunkEmbedding` that handles the embedder call + packing.
+   */
+  async embedAndStoreChunk(
+    embedder: Embedder,
+    chunkHash: string,
+    content: string,
+  ): Promise<void> {
+    const [vec] = await embedder.embed([content]);
+    this.chunks.upsertChunkEmbedding({
+      chunkHash,
+      model: embedder.model,
+      dim: vec.length,
+      vector: packVector(vec),
+    });
+  }
+
+  /**
+   * Embed a single text and store the vector against a turn id. Convenience
+   * over `upsertTurnEmbedding` that handles the embedder call + packing.
+   */
+  async embedAndStoreTurn(
+    embedder: Embedder,
+    turnId: number,
+    content: string,
+  ): Promise<void> {
+    const [vec] = await embedder.embed([content]);
+    this.chunks.upsertTurnEmbedding({
+      turnId,
+      model: embedder.model,
+      dim: vec.length,
+      vector: packVector(vec),
+    });
+  }
+
+  /**
+   * Find the top-K most similar chunks (topical signposts) to a query string,
+   * using the given embedder. Brute-force cosine over all chunk_embeddings
+   * for the embedder's model. Adequate for <10k chunks; swap in a vector
+   * index when scale demands.
+   */
+  async findSimilarChunks(
+    embedder: Embedder,
+    query: string,
+    k: number,
+  ): Promise<Array<{ chunkHash: string; score: number }>> {
+    const [queryVec] = await embedder.embed([query]);
+    const rows = this.chunks.listChunkEmbeddings(embedder.model);
+    const candidates = rows.map((row) => ({
+      id: row.chunkHash,
+      vector: unpackVector(row.vector, row.dim),
+    }));
+    return topKBySimilarity(queryVec, candidates, k).map((r) => ({
+      chunkHash: r.id,
+      score: r.score,
+    }));
+  }
+
+  /**
+   * Find the top-K most similar conversation turns to a query string. Same
+   * approach as findSimilarChunks but over turn_embeddings.
+   */
+  async findSimilarTurns(
+    embedder: Embedder,
+    query: string,
+    k: number,
+  ): Promise<Array<{ turnId: number; score: number }>> {
+    const [queryVec] = await embedder.embed([query]);
+    const rows = this.chunks.listTurnEmbeddings(embedder.model);
+    const candidates = rows.map((row) => ({
+      id: row.turnId,
+      vector: unpackVector(row.vector, row.dim),
+    }));
+    return topKBySimilarity(queryVec, candidates, k).map((r) => ({
+      turnId: r.id,
+      score: r.score,
+    }));
   }
 
   // Tree-sitter parsing

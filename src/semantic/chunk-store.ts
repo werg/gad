@@ -4,13 +4,14 @@ import { BlobStore } from '../cas/blob-store.js';
 import type {
   SemanticChunk,
   SemanticChunkMention,
-  SemanticSupersedence,
+  ChunkEmbedding,
+  TurnEmbedding,
 } from '../types.js';
 
 interface ChunkRow {
   content_hash: string;
   content: string;
-  chunk_type: string | null;
+  topic_label: string | null;
   first_seen_at: string;
 }
 
@@ -23,11 +24,27 @@ interface MentionRow {
   created_at: string;
 }
 
+interface ChunkEmbeddingRow {
+  chunk_hash: string;
+  model: string;
+  dim: number;
+  vector: Buffer;
+  created_at: string;
+}
+
+interface TurnEmbeddingRow {
+  turn_id: number;
+  model: string;
+  dim: number;
+  vector: Buffer;
+  created_at: string;
+}
+
 function rowToChunk(row: ChunkRow): SemanticChunk {
   return {
     contentHash: row.content_hash,
     content: row.content,
-    chunkType: row.chunk_type,
+    topicLabel: row.topic_label,
     firstSeenAt: row.first_seen_at,
   };
 }
@@ -49,9 +66,14 @@ export class ChunkStore {
     private blobs: BlobStore,
   ) {}
 
+  /**
+   * Create a topical signpost (semantic chunk). The chunk is identified by
+   * its content hash; calling createChunk twice with the same content is a
+   * no-op for the chunk row but still records a new mention.
+   */
   createChunk(params: {
     content: string;
-    chunkType?: string;
+    topicLabel?: string;
     attribution?: string;
     sourceSessionId?: string;
     sourceTurnId?: number;
@@ -71,9 +93,9 @@ export class ChunkStore {
 
     // Upsert canonical chunk row (same content = same identity)
     this.db.execute(
-      `INSERT OR IGNORE INTO semantic_chunks (content_hash, content, chunk_type)
+      `INSERT OR IGNORE INTO semantic_chunks (content_hash, content, topic_label)
        VALUES (?, ?, ?)`,
-      [contentHash, params.content, params.chunkType ?? null],
+      [contentHash, params.content, params.topicLabel ?? null],
     );
 
     // Insert provenance mention
@@ -131,33 +153,17 @@ export class ChunkStore {
     return rows.map(rowToMention);
   }
 
-  supersedeChunk(oldHash: string, newHash: string): void {
-    this.db.execute(
-      `INSERT OR IGNORE INTO semantic_supersedence (old_hash, new_hash)
-       VALUES (?, ?)`,
-      [oldHash, newHash],
-    );
-  }
-
-  getActiveChunks(opts?: {
-    chunkTypes?: string[];
+  /**
+   * List chunks, optionally filtered by attribution or first-seen time.
+   * No notion of "active" — there is no supersedence in the new model.
+   */
+  listChunks(opts?: {
     attribution?: string;
     since?: string;
   }): SemanticChunk[] {
     const conditions: string[] = [];
     const queryParams: unknown[] = [];
     let needsMentionJoin = false;
-
-    // Exclude superseded chunks
-    conditions.push(
-      `sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)`,
-    );
-
-    if (opts?.chunkTypes && opts.chunkTypes.length > 0) {
-      const placeholders = opts.chunkTypes.map(() => '?').join(', ');
-      conditions.push(`sc.chunk_type IN (${placeholders})`);
-      queryParams.push(...opts.chunkTypes);
-    }
 
     if (opts?.since) {
       conditions.push(`sc.first_seen_at >= ?`);
@@ -188,63 +194,95 @@ export class ChunkStore {
     return rows.map(rowToChunk);
   }
 
-  getChunkChain(hash: string): SemanticChunk[] {
-    const visited = new Set<string>();
-    const chunks = new Map<string, SemanticChunk>();
+  // ── Embeddings ─────────────────────────────────────────────────────
 
-    // Load the starting chunk
-    const startChunk = this.getChunk(hash);
-    if (!startChunk) {
-      return [];
-    }
-    visited.add(hash);
-    chunks.set(hash, startChunk);
-
-    // Walk backward: find predecessors (where this hash is new_hash)
-    const backwardQueue: string[] = [hash];
-    while (backwardQueue.length > 0) {
-      const current = backwardQueue.shift()!;
-      const predecessors = this.db.query<{ old_hash: string }>(
-        'SELECT old_hash FROM semantic_supersedence WHERE new_hash = ?',
-        [current],
-      );
-      for (const pred of predecessors) {
-        if (!visited.has(pred.old_hash)) {
-          visited.add(pred.old_hash);
-          const chunk = this.getChunk(pred.old_hash);
-          if (chunk) {
-            chunks.set(pred.old_hash, chunk);
-            backwardQueue.push(pred.old_hash);
-          }
-        }
-      }
-    }
-
-    // Walk forward: find successors (where this hash is old_hash)
-    const forwardQueue: string[] = [hash];
-    while (forwardQueue.length > 0) {
-      const current = forwardQueue.shift()!;
-      const successors = this.db.query<{ new_hash: string }>(
-        'SELECT new_hash FROM semantic_supersedence WHERE old_hash = ?',
-        [current],
-      );
-      for (const succ of successors) {
-        if (!visited.has(succ.new_hash)) {
-          visited.add(succ.new_hash);
-          const chunk = this.getChunk(succ.new_hash);
-          if (chunk) {
-            chunks.set(succ.new_hash, chunk);
-            forwardQueue.push(succ.new_hash);
-          }
-        }
-      }
-    }
-
-    // Return all chunks sorted by first_seen_at, with content_hash as tiebreaker
-    return Array.from(chunks.values()).sort(
-      (a, b) =>
-        a.firstSeenAt.localeCompare(b.firstSeenAt) ||
-        a.contentHash.localeCompare(b.contentHash),
+  upsertChunkEmbedding(params: {
+    chunkHash: string;
+    model: string;
+    dim: number;
+    vector: Buffer;
+  }): void {
+    this.db.execute(
+      `INSERT OR REPLACE INTO chunk_embeddings (chunk_hash, model, dim, vector)
+       VALUES (?, ?, ?, ?)`,
+      [params.chunkHash, params.model, params.dim, params.vector],
     );
+  }
+
+  getChunkEmbedding(chunkHash: string, model: string): ChunkEmbedding | null {
+    const rows = this.db.query<ChunkEmbeddingRow>(
+      `SELECT chunk_hash, model, dim, vector, created_at
+       FROM chunk_embeddings WHERE chunk_hash = ? AND model = ?`,
+      [chunkHash, model],
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+      chunkHash: row.chunk_hash,
+      model: row.model,
+      dim: row.dim,
+      vector: row.vector,
+      createdAt: row.created_at,
+    };
+  }
+
+  listChunkEmbeddings(model: string): ChunkEmbedding[] {
+    const rows = this.db.query<ChunkEmbeddingRow>(
+      `SELECT chunk_hash, model, dim, vector, created_at
+       FROM chunk_embeddings WHERE model = ?`,
+      [model],
+    );
+    return rows.map((row) => ({
+      chunkHash: row.chunk_hash,
+      model: row.model,
+      dim: row.dim,
+      vector: row.vector,
+      createdAt: row.created_at,
+    }));
+  }
+
+  upsertTurnEmbedding(params: {
+    turnId: number;
+    model: string;
+    dim: number;
+    vector: Buffer;
+  }): void {
+    this.db.execute(
+      `INSERT OR REPLACE INTO turn_embeddings (turn_id, model, dim, vector)
+       VALUES (?, ?, ?, ?)`,
+      [params.turnId, params.model, params.dim, params.vector],
+    );
+  }
+
+  getTurnEmbedding(turnId: number, model: string): TurnEmbedding | null {
+    const rows = this.db.query<TurnEmbeddingRow>(
+      `SELECT turn_id, model, dim, vector, created_at
+       FROM turn_embeddings WHERE turn_id = ? AND model = ?`,
+      [turnId, model],
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+      turnId: row.turn_id,
+      model: row.model,
+      dim: row.dim,
+      vector: row.vector,
+      createdAt: row.created_at,
+    };
+  }
+
+  listTurnEmbeddings(model: string): TurnEmbedding[] {
+    const rows = this.db.query<TurnEmbeddingRow>(
+      `SELECT turn_id, model, dim, vector, created_at
+       FROM turn_embeddings WHERE model = ?`,
+      [model],
+    );
+    return rows.map((row) => ({
+      turnId: row.turn_id,
+      model: row.model,
+      dim: row.dim,
+      vector: row.vector,
+      createdAt: row.created_at,
+    }));
   }
 }

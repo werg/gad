@@ -43,7 +43,7 @@ export class DaemonClient {
 
   async ping(): Promise<boolean> {
     try {
-      const resp = await this.send({ method: 'ping', params: {} as DaemonRequest['params'] });
+      const resp = await this.send({ method: 'ping', params: {} });
       return resp.ok;
     } catch {
       return false;
@@ -52,7 +52,7 @@ export class DaemonClient {
 
   async shutdown(): Promise<void> {
     try {
-      await this.send({ method: 'shutdown', params: {} as DaemonRequest['params'] });
+      await this.send({ method: 'shutdown', params: {} });
     } catch { /* connection closes on shutdown */ }
   }
 }

@@ -2,18 +2,30 @@ import { createServer, Server, Socket } from 'node:net';
 import { writeFileSync, unlinkSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-export interface DaemonRequest {
-  method: 'preToolUse' | 'postToolUse' | 'ping' | 'shutdown';
-  params: {
-    sessionId: string;
-    toolName: string;
-    toolUseId: string;
-    toolInput: Record<string, unknown>;
-    toolResponse?: unknown;
-    cwd: string;
-    gitBranch?: string;
-  };
+export interface ToolUseParams {
+  sessionId: string;
+  toolName: string;
+  toolUseId: string;
+  toolInput: Record<string, unknown>;
+  toolResponse?: unknown;
+  cwd: string;
+  gitBranch?: string;
 }
+
+export interface UserPromptSubmitParams {
+  sessionId: string;
+  prompt: string;
+  cwd: string;
+  gitBranch?: string;
+  timestamp?: string;
+}
+
+export type DaemonRequest =
+  | { method: 'preToolUse'; params: ToolUseParams }
+  | { method: 'postToolUse'; params: ToolUseParams }
+  | { method: 'userPromptSubmit'; params: UserPromptSubmitParams }
+  | { method: 'ping'; params: Record<string, never> }
+  | { method: 'shutdown'; params: Record<string, never> };
 
 export interface DaemonResponse {
   ok: boolean;

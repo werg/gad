@@ -131,103 +131,83 @@ const moves = detectMoves(gad.db, { minContentSize: 50 });
 
 ---
 
-## 4. What goals/constraints relate to this file?
+## 4. What topical signposts relate to this file?
 
-Find active (non-superseded) semantic chunks of a given type that are related to any content version of a file.
+Find all topical signposts (semantic chunks) related to any content version
+of a file. Signposts are short summaries pointing at evidence — they are
+untyped under the new model.
 
 ```sql
-SELECT sc.content_hash, sc.content, sc.chunk_type, sc.first_seen_at
+SELECT sc.content_hash, sc.content, sc.topic_label, sc.first_seen_at
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-LEFT JOIN semantic_supersedence ss ON sc.content_hash = ss.old_hash
 WHERE sr.target_type = 'blob'
-  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = ?)
-  AND ss.old_hash IS NULL
-  AND sc.chunk_type = ?;
+  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = ?);
 ```
 
 **Parameters:**
 1. `filePath` -- relative file path (e.g., `'src/auth.ts'`)
-2. `chunkType` -- chunk type to filter (e.g., `'goal'`, `'constraint'`, `'fact'`)
 
 ```typescript
-const goals = gad.query(`
-  SELECT sc.content_hash, sc.content, sc.chunk_type, sc.first_seen_at
+const signposts = gad.query(`
+  SELECT sc.content_hash, sc.content, sc.topic_label, sc.first_seen_at
   FROM semantic_chunks sc
   JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-  LEFT JOIN semantic_supersedence ss ON sc.content_hash = ss.old_hash
   WHERE sr.target_type = 'blob'
     AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = ?)
-    AND ss.old_hash IS NULL
-    AND sc.chunk_type = ?
-`, ['src/auth.ts', 'goal']);
+`, ['src/auth.ts']);
 ```
 
 Or use the typed helper:
 
 ```typescript
 import { getRelatedChunks } from 'gad';
-const goals = getRelatedChunks(gad.db, 'src/auth.ts', {
-  chunkTypes: ['goal'],
-});
+const signposts = getRelatedChunks(gad.db, 'src/auth.ts');
 ```
 
 ---
 
-## 5. Find potential contradictions
+## 5. Find topically similar turns or signposts (similarity hop)
 
-Find pairs of active semantic chunks that share relation targets, ranked by overlap count. Pairs with more shared targets are more likely to actually conflict.
+Under the new model, "find contradictions" is a traversal-time judgment
+made by an agent walking the graph, not a stored query. The closest
+structural operator gad provides is **similarity search over embeddings**:
+given a query string, find the top-K most topically similar conversation
+turns or signposts.
 
-```sql
-SELECT a.content_hash AS hash_a, a.content AS content_a, a.chunk_type AS type_a,
-       b.content_hash AS hash_b, b.content AS content_b, b.chunk_type AS type_b,
-       COUNT(*) AS overlap_count,
-       GROUP_CONCAT(sr_a.target_type || ':' || sr_a.target_hash) AS shared_targets
-FROM semantic_chunks a
-JOIN semantic_relations sr_a ON a.content_hash = sr_a.chunk_hash
-JOIN semantic_relations sr_b ON sr_a.target_type = sr_b.target_type
-                            AND sr_a.target_hash = sr_b.target_hash
-JOIN semantic_chunks b ON sr_b.chunk_hash = b.content_hash
-LEFT JOIN semantic_supersedence ss_a ON a.content_hash = ss_a.old_hash
-LEFT JOIN semantic_supersedence ss_b ON b.content_hash = ss_b.old_hash
-WHERE a.content_hash < b.content_hash
-  AND ss_a.old_hash IS NULL
-  AND ss_b.old_hash IS NULL
-GROUP BY a.content_hash, b.content_hash
-HAVING overlap_count >= ?
-ORDER BY overlap_count DESC;
-```
-
-**Parameters:**
-1. `minOverlap` -- minimum number of shared targets to report (e.g., `1`)
+Similarity search is not expressible in plain SQL (cosine similarity over
+BLOB vectors), so use the library API:
 
 ```typescript
-const contradictions = gad.query(`
-  SELECT a.content_hash AS hash_a, a.content AS content_a,
-         b.content_hash AS hash_b, b.content AS content_b,
-         COUNT(*) AS overlap_count
-  FROM semantic_chunks a
-  JOIN semantic_relations sr_a ON a.content_hash = sr_a.chunk_hash
-  JOIN semantic_relations sr_b ON sr_a.target_type = sr_b.target_type
-                              AND sr_a.target_hash = sr_b.target_hash
-  JOIN semantic_chunks b ON sr_b.chunk_hash = b.content_hash
-  LEFT JOIN semantic_supersedence ss_a ON a.content_hash = ss_a.old_hash
-  LEFT JOIN semantic_supersedence ss_b ON b.content_hash = ss_b.old_hash
-  WHERE a.content_hash < b.content_hash
-    AND ss_a.old_hash IS NULL
-    AND ss_b.old_hash IS NULL
-  GROUP BY a.content_hash, b.content_hash
-  HAVING overlap_count >= ?
-  ORDER BY overlap_count DESC
-`, [1]);
+import { Gad, createDefaultEmbedder } from 'gad';
+
+const gad = Gad.open('/path/to/repo');
+const embedder = createDefaultEmbedder(); // SFR-Embedding-Code-400M_R
+
+// Embed a chunk you already have
+await gad.embedAndStoreChunk(embedder, chunkHash, 'content');
+
+// Find the top 5 most similar turns to a query
+const similar = await gad.findSimilarTurns(
+  embedder,
+  'where did we decide on SQL parameterization',
+  5,
+);
+// → [{ turnId, score }, ...] ranked by cosine similarity
+
+const similarSignposts = await gad.findSimilarChunks(
+  embedder,
+  'SQL parameterization',
+  5,
+);
 ```
 
-Or use the typed helper:
+The default embedder requires the optional peer dependency
+`@huggingface/transformers` (v3+). For tests, use `MockEmbedder` instead —
+it produces deterministic hash-derived vectors with no model download.
 
-```typescript
-import { findPotentialContradictions } from 'gad';
-const contradictions = findPotentialContradictions(gad.db, { minOverlap: 2 });
-```
+See `src/semantic/embeddings.ts` for alternative embedders (jina-v2-base-code,
+embeddinggemma-300m, etc.) and how to swap them in.
 
 ---
 
@@ -386,7 +366,7 @@ WITH RECURSIVE graph AS (
     AND g.depth < ?
 )
 SELECT DISTINCT g.chunk_hash, g.target_type, g.target_hash, g.depth,
-       sc.content, sc.chunk_type
+       sc.content, sc.topic_label
 FROM graph g
 LEFT JOIN semantic_chunks sc ON g.chunk_hash = sc.content_hash
 ORDER BY g.depth, g.chunk_hash;
@@ -410,7 +390,7 @@ const graph = gad.query(`
       AND g.depth < ?
   )
   SELECT DISTINCT g.chunk_hash, g.target_type, g.target_hash, g.depth,
-         sc.content, sc.chunk_type
+         sc.content, sc.topic_label
   FROM graph g
   LEFT JOIN semantic_chunks sc ON g.chunk_hash = sc.content_hash
   ORDER BY g.depth, g.chunk_hash

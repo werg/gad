@@ -32,7 +32,8 @@ describe('MigrationRunner', () => {
       const applied = runner.runAll();
       expect(applied).toBe(1);
 
-      // Verify all 15 tables exist (14 data tables + migrations)
+      // Verify all 16 tables exist (15 data tables + migrations).
+      // No semantic_supersedence (dropped); chunk_embeddings + turn_embeddings added.
       const tables = db.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
       );
@@ -40,6 +41,7 @@ describe('MigrationRunner', () => {
       const tableNames = tables.map((t) => t.name).sort();
       expect(tableNames).toEqual([
         'blobs',
+        'chunk_embeddings',
         'conversation_turns',
         'file_versions',
         'migrations',
@@ -48,13 +50,25 @@ describe('MigrationRunner', () => {
         'semantic_chunk_mentions',
         'semantic_chunks',
         'semantic_relations',
-        'semantic_supersedence',
         'sessions',
         'tool_call_mutations',
         'tool_call_reads',
         'tool_calls',
         'tracked_files',
+        'turn_embeddings',
       ]);
+    });
+
+    it('should not create the dropped chunk_type column on semantic_chunks', () => {
+      runner.addMigration(migration001Initial);
+      runner.runAll();
+
+      const cols = db.query<{ name: string }>(
+        "PRAGMA table_info(semantic_chunks)",
+      );
+      const colNames = cols.map((c) => c.name).sort();
+      expect(colNames).not.toContain('chunk_type');
+      expect(colNames).toContain('topic_label');
     });
 
     it('should create all indexes from migration 001', () => {
@@ -94,13 +108,16 @@ describe('MigrationRunner', () => {
       expect(indexNames).toContain('idx_parsed_type');
       expect(indexNames).toContain('idx_parsed_path');
       expect(indexNames).toContain('idx_parsed_parent');
-      expect(indexNames).toContain('idx_chunks_type');
       expect(indexNames).toContain('idx_chunk_mentions_hash');
       expect(indexNames).toContain('idx_chunk_mentions_session');
-      expect(indexNames).toContain('idx_supersedence_old');
-      expect(indexNames).toContain('idx_supersedence_new');
       expect(indexNames).toContain('idx_relations_chunk');
       expect(indexNames).toContain('idx_relations_target');
+      expect(indexNames).toContain('idx_chunk_embeddings_model');
+      expect(indexNames).toContain('idx_turn_embeddings_model');
+      // Dropped indexes must NOT be present
+      expect(indexNames).not.toContain('idx_chunks_type');
+      expect(indexNames).not.toContain('idx_supersedence_old');
+      expect(indexNames).not.toContain('idx_supersedence_new');
     });
   });
 

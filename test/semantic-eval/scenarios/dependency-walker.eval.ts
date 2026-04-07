@@ -23,7 +23,6 @@ describe('Dependency Graph Traversal', () => {
     // Create a chunk related to both files
     const chunk = gad.createChunk({
       content: 'App module depends on DB module',
-      chunkType: 'fact',
       relations: [
         { targetType: 'blob', targetHash: appSnapshot.contentHash },
         { targetType: 'blob', targetHash: dbSnapshot.contentHash },
@@ -50,12 +49,10 @@ describe('Dependency Graph Traversal', () => {
     // Two chunks related to the same blob
     const chunkA = gad.createChunk({
       content: 'App exports a greeting constant',
-      chunkType: 'fact',
       relations: [{ targetType: 'blob', targetHash: appSnapshot.contentHash }],
     });
     const chunkB = gad.createChunk({
       content: 'App module entry point',
-      chunkType: 'fact',
       relations: [{ targetType: 'blob', targetHash: appSnapshot.contentHash }],
     });
 
@@ -83,12 +80,10 @@ describe('Dependency Graph Traversal', () => {
 
     const chunk1 = gad.createChunk({
       content: 'Chunk at depth 0',
-      chunkType: 'fact',
       relations: [{ targetType: 'blob', targetHash: blob1 }],
     });
     const _chunk2 = gad.createChunk({
       content: 'Chunk at depth 1 (shares blob1, links to blob2)',
-      chunkType: 'fact',
       relations: [
         { targetType: 'blob', targetHash: blob1 },
         { targetType: 'blob', targetHash: blob2 },
@@ -96,7 +91,6 @@ describe('Dependency Graph Traversal', () => {
     });
     const _chunk3 = gad.createChunk({
       content: 'Chunk at depth 2 (shares blob2, links to blob3)',
-      chunkType: 'fact',
       relations: [
         { targetType: 'blob', targetHash: blob2 },
         { targetType: 'blob', targetHash: blob3 },
@@ -104,7 +98,6 @@ describe('Dependency Graph Traversal', () => {
     });
     const chunk4 = gad.createChunk({
       content: 'Chunk at depth 3 (shares blob3)',
-      chunkType: 'fact',
       relations: [{ targetType: 'blob', targetHash: blob3 }],
     });
 
@@ -127,7 +120,6 @@ describe('Dependency Graph Traversal', () => {
 
     const chunk = gad.createChunk({
       content: 'Chunk with mixed relations',
-      chunkType: 'fact',
       relations: [
         { targetType: 'blob', targetHash: blobHash },
         { targetType: 'file', targetHash: 'src/app.ts' },

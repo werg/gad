@@ -22,18 +22,27 @@ describe('Daemon hook integration (stdin → socket → daemon → stdout)', () 
     const gadDir = join(repo.path, '.gad');
     daemon = new DaemonServer(gadDir);
     const hookInstances = new Map<string, ReturnType<Gad['createClaudeCodeHooks']>>();
+    function getHooks(sid: string) {
+      if (!hookInstances.has(sid)) {
+        hookInstances.set(sid, gad.createClaudeCodeHooks(sid));
+      }
+      return hookInstances.get(sid)!;
+    }
     daemon.setHandler((req) => {
       try {
-        const sid = req.params.sessionId;
-        if (!hookInstances.has(sid)) {
-          hookInstances.set(sid, gad.createClaudeCodeHooks(sid));
-        }
-        const hooks = hookInstances.get(sid)!;
-        if (req.method === 'preToolUse') {
-          hooks.preToolUse(req.params.toolName, req.params.toolInput, req.params.toolUseId);
+        if (req.method === 'userPromptSubmit') {
+          const { sessionId, prompt, timestamp } = req.params;
+          getHooks(sessionId).userPromptSubmit(prompt, timestamp);
           return { ok: true };
-        } else if (req.method === 'postToolUse') {
-          hooks.postToolUse(req.params.toolName, req.params.toolInput, req.params.toolResponse, req.params.toolUseId);
+        }
+        if (req.method === 'preToolUse') {
+          const { sessionId, toolName, toolUseId, toolInput } = req.params;
+          getHooks(sessionId).preToolUse(toolName, toolInput, toolUseId);
+          return { ok: true };
+        }
+        if (req.method === 'postToolUse') {
+          const { sessionId, toolName, toolUseId, toolInput, toolResponse } = req.params;
+          getHooks(sessionId).postToolUse(toolName, toolInput, toolResponse, toolUseId);
           return { ok: true };
         }
         return { ok: false, error: 'unknown method' };

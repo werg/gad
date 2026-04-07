@@ -12,6 +12,19 @@ export {
   ToolCallNotFoundError,
 } from './errors.js';
 
+// Embeddings (similarity-search hop primitive)
+export {
+  MockEmbedder,
+  HuggingFaceEmbedder,
+  createDefaultEmbedder,
+  cosineSimilarity,
+  l2Normalize,
+  topKBySimilarity,
+  packVector,
+  unpackVector,
+} from './semantic/embeddings.js';
+export type { Embedder, HuggingFaceEmbedderOptions } from './semantic/embeddings.js';
+
 // Type definitions
 export type {
   TrackedFile,
@@ -25,8 +38,9 @@ export type {
   ParsedStructure,
   SemanticChunk,
   SemanticChunkMention,
-  SemanticSupersedence,
   SemanticRelation,
+  ChunkEmbedding,
+  TurnEmbedding,
   DependencyGraph,
   GadInitOptions,
   GadConfig,
@@ -75,8 +89,12 @@ export { createAgentHooks } from './hooks/agents-sdk.js';
 export type { AgentHooks, AgentHooksOptions, SDKMessage } from './hooks/agents-sdk.js';
 
 // Bootstrap
-export { bootstrapSemanticGraph, parseChunksFromText } from './bootstrap.js';
-export type { BootstrapOptions, BootstrapResult } from './bootstrap.js';
+export {
+  bootstrapSemanticGraph,
+  parseSignpostsFromText,
+  classifyEvidence,
+} from './bootstrap.js';
+export type { BootstrapOptions, BootstrapResult, ParsedSignpost } from './bootstrap.js';
 
 // Setup
 export { setupHooks } from './setup.js';
@@ -97,8 +115,6 @@ export {
   getFunctionHistory,
   detectMoves,
   getRelatedChunks,
-  findPotentialContradictions,
   getSessionTimeline,
   getFileTimeline,
-  getSupersedenceHistory,
 } from './queries.js';

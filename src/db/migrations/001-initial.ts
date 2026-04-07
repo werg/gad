@@ -240,18 +240,18 @@ function up(db: Database): void {
     CREATE INDEX idx_parsed_parent ON parsed_structures(parent_node_id)
   `);
 
-  // 4.11 Semantic Chunks
+  // 4.11 Semantic Chunks (topical signposts)
+  // A chunk is a short summary pointing to evidence (turns, files, AST nodes)
+  // via semantic_chunk_mentions and semantic_relations. There is no taxonomy
+  // (no chunk_type) and no supersedence — those are traversal-time judgments
+  // an agent makes by walking the graph, not stored verdicts.
   db.execute(`
     CREATE TABLE semantic_chunks (
       content_hash TEXT PRIMARY KEY,
       content TEXT NOT NULL,
-      chunk_type TEXT,
+      topic_label TEXT,
       first_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
-  `);
-
-  db.execute(`
-    CREATE INDEX idx_chunks_type ON semantic_chunks(chunk_type)
   `);
 
   // 4.12 Semantic Chunk Mentions
@@ -274,24 +274,7 @@ function up(db: Database): void {
     CREATE INDEX idx_chunk_mentions_session ON semantic_chunk_mentions(source_session_id)
   `);
 
-  // 4.13 Semantic Supersedence
-  db.execute(`
-    CREATE TABLE semantic_supersedence (
-      old_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
-      new_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (old_hash, new_hash)
-    )
-  `);
-
-  db.execute(`
-    CREATE INDEX idx_supersedence_old ON semantic_supersedence(old_hash)
-  `);
-  db.execute(`
-    CREATE INDEX idx_supersedence_new ON semantic_supersedence(new_hash)
-  `);
-
-  // 4.14 Semantic Relations
+  // 4.13 Semantic Relations
   db.execute(`
     CREATE TABLE semantic_relations (
       id INTEGER PRIMARY KEY,
@@ -307,6 +290,41 @@ function up(db: Database): void {
   `);
   db.execute(`
     CREATE INDEX idx_relations_target ON semantic_relations(target_type, target_hash)
+  `);
+
+  // 4.14 Embeddings (similarity-search hop primitive)
+  // One embedding per (source, model). Vector is packed float32 little-endian.
+  // Generic over model so we can swap embedders without schema change; the
+  // model column records which embedder produced the vector and the dim
+  // column lets a query layer reject mismatches.
+  db.execute(`
+    CREATE TABLE chunk_embeddings (
+      chunk_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
+      model TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      vector BLOB NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (chunk_hash, model)
+    )
+  `);
+
+  db.execute(`
+    CREATE INDEX idx_chunk_embeddings_model ON chunk_embeddings(model)
+  `);
+
+  db.execute(`
+    CREATE TABLE turn_embeddings (
+      turn_id INTEGER NOT NULL REFERENCES conversation_turns(id),
+      model TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      vector BLOB NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (turn_id, model)
+    )
+  `);
+
+  db.execute(`
+    CREATE INDEX idx_turn_embeddings_model ON turn_embeddings(model)
   `);
 }
 

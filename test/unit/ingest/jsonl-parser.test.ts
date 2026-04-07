@@ -240,8 +240,43 @@ describe('JsonlParser', () => {
       expect(toolCalls[0].toolName).toBe('Read');
       expect(toolCalls[0].resultSummary).toBe('export const x = 1;');
       expect(toolCalls[0].completedAt).not.toBeNull();
-      // Tool call should be linked to a turn
-      expect(toolCalls[0].turnId).not.toBeNull();
+
+      // Tool call should be linked to the assistant turn that emitted it,
+      // not the user turn that delivered the tool_result.
+      const turns = sessionTracker.getTurns(session.id);
+      const assistantTurn = turns.find((t) => t.role === 'assistant');
+      expect(assistantTurn).toBeDefined();
+      expect(toolCalls[0].turnId).toBe(assistantTurn!.id);
+    });
+
+    it('should link multiple tool_use blocks in one assistant message to the same turn', () => {
+      const filePath = createJsonlFile([
+        makeEntry({
+          uuid: 'u1',
+          type: 'user',
+          message: { role: 'user', content: 'Find and edit foo' },
+        }),
+        makeEntry({
+          uuid: 'u2',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'toolu_a', name: 'Grep', input: { pattern: 'foo' } },
+              { type: 'tool_use', id: 'toolu_b', name: 'Edit', input: { file_path: '/tmp/x.ts', old_string: 'a', new_string: 'b' } },
+            ],
+          },
+        }),
+      ]);
+
+      const session = parser.importSession(filePath);
+      const toolCalls = toolCallTracker.getToolCalls(session.id);
+      expect(toolCalls).toHaveLength(2);
+
+      const turns = sessionTracker.getTurns(session.id);
+      const assistantTurn = turns.find((t) => t.role === 'assistant')!;
+      expect(toolCalls[0].turnId).toBe(assistantTurn.id);
+      expect(toolCalls[1].turnId).toBe(assistantTurn.id);
     });
 
     it('should preserve timestamps from JSONL entries', () => {

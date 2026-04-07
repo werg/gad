@@ -77,53 +77,23 @@ describe('SemanticGraph', () => {
       expect(hashes).toContain(chunk2.contentHash);
     });
 
-    it('excludes superseded chunks by default', () => {
-      const old = chunkStore.createChunk({ content: 'old note' });
-      const newer = chunkStore.createChunk({ content: 'new note' });
+    it('returns all chunks related to the same target regardless of topic_label', () => {
+      const a = chunkStore.createChunk({
+        content: 'a chunk',
+        topicLabel: 'topic-a',
+      });
+      const b = chunkStore.createChunk({
+        content: 'b chunk',
+        topicLabel: 'topic-b',
+      });
 
-      graph.relateChunk(old.contentHash, 'file', 'target1');
-      graph.relateChunk(newer.contentHash, 'file', 'target1');
-
-      chunkStore.supersedeChunk(old.contentHash, newer.contentHash);
+      graph.relateChunk(a.contentHash, 'file', 'target1');
+      graph.relateChunk(b.contentHash, 'file', 'target1');
 
       const chunks = graph.getChunksFor('file', 'target1');
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0].contentHash).toBe(newer.contentHash);
-    });
-
-    it('includes superseded chunks when includeSuperseded is true', () => {
-      const old = chunkStore.createChunk({ content: 'old note' });
-      const newer = chunkStore.createChunk({ content: 'new note' });
-
-      graph.relateChunk(old.contentHash, 'file', 'target1');
-      graph.relateChunk(newer.contentHash, 'file', 'target1');
-
-      chunkStore.supersedeChunk(old.contentHash, newer.contentHash);
-
-      const chunks = graph.getChunksFor('file', 'target1', {
-        includeSuperseded: true,
-      });
       expect(chunks).toHaveLength(2);
-    });
-
-    it('filters by chunk type', () => {
-      const note = chunkStore.createChunk({
-        content: 'a note',
-        chunkType: 'note',
-      });
-      const decision = chunkStore.createChunk({
-        content: 'a decision',
-        chunkType: 'decision',
-      });
-
-      graph.relateChunk(note.contentHash, 'file', 'target1');
-      graph.relateChunk(decision.contentHash, 'file', 'target1');
-
-      const chunks = graph.getChunksFor('file', 'target1', {
-        chunkTypes: ['note'],
-      });
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0].chunkType).toBe('note');
+      const labels = chunks.map((c) => c.topicLabel).sort();
+      expect(labels).toEqual(['topic-a', 'topic-b']);
     });
   });
 

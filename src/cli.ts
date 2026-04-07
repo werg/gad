@@ -118,7 +118,7 @@ async function main() {
 
       const tracked = gad.getTrackedFiles();
       const sessions = gad.sessions.getSessions();
-      const chunks = gad.getActiveChunks();
+      const chunks = gad.listChunks();
       const branch = gad.getCurrentBranch() ?? '(not a git repo)';
 
       // Count tool calls

@@ -64,17 +64,28 @@ async function main() {
 
       daemon.setHandler((req) => {
         try {
-          const { sessionId, toolName, toolUseId, toolInput, toolResponse, gitBranch } = req.params;
-          const hooks = getHooks(sessionId, gitBranch);
+          if (req.method === 'userPromptSubmit') {
+            const { sessionId, prompt, gitBranch, timestamp } = req.params;
+            const hooks = getHooks(sessionId, gitBranch);
+            hooks.userPromptSubmit(prompt, timestamp);
+            return { ok: true };
+          }
 
           if (req.method === 'preToolUse') {
+            const { sessionId, toolName, toolUseId, toolInput, gitBranch } = req.params;
+            const hooks = getHooks(sessionId, gitBranch);
             hooks.preToolUse(toolName, toolInput, toolUseId);
             return { ok: true };
-          } else if (req.method === 'postToolUse') {
+          }
+
+          if (req.method === 'postToolUse') {
+            const { sessionId, toolName, toolUseId, toolInput, toolResponse, gitBranch } = req.params;
+            const hooks = getHooks(sessionId, gitBranch);
             hooks.postToolUse(toolName, toolInput, toolResponse, toolUseId);
             return { ok: true };
           }
-          return { ok: false, error: `Unknown method: ${req.method}` };
+
+          return { ok: false, error: `Unknown method: ${(req as { method: string }).method}` };
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
@@ -123,7 +134,7 @@ async function main() {
 
     case 'hook': {
       // Hook script mode: reads JSON from stdin, forwards to daemon
-      const subcommand = args[1]; // 'pre' or 'post'
+      const subcommand = args[1]; // 'pre' | 'post' | 'userprompt'
 
       // Read JSON from stdin
       const chunks: Buffer[] = [];
@@ -164,23 +175,37 @@ async function main() {
         }
       }
 
-      const method = subcommand === 'pre' ? 'preToolUse' : 'postToolUse';
-      try {
-        const response = await client.send({
-          method: method as 'preToolUse' | 'postToolUse',
-          params: {
-            sessionId: input.session_id || input.sessionId || 'unknown',
-            toolName: input.tool_name,
-            toolUseId: input.tool_use_id || `${Date.now()}`,
-            toolInput: input.tool_input,
-            toolResponse: input.tool_response,
-            cwd: hookCwd,
-            gitBranch: input.git_branch,
-          },
-        });
+      const sessionId: string = input.session_id || input.sessionId || 'unknown';
 
-        // Output response to stdout for Claude Code
-        process.stdout.write(JSON.stringify(response) + '\n');
+      try {
+        if (subcommand === 'userprompt') {
+          const response = await client.send({
+            method: 'userPromptSubmit',
+            params: {
+              sessionId,
+              prompt: input.prompt ?? '',
+              cwd: hookCwd,
+              gitBranch: input.git_branch,
+              timestamp: input.timestamp,
+            },
+          });
+          process.stdout.write(JSON.stringify(response) + '\n');
+        } else {
+          const method = subcommand === 'pre' ? 'preToolUse' : 'postToolUse';
+          const response = await client.send({
+            method: method as 'preToolUse' | 'postToolUse',
+            params: {
+              sessionId,
+              toolName: input.tool_name,
+              toolUseId: input.tool_use_id || `${Date.now()}`,
+              toolInput: input.tool_input,
+              toolResponse: input.tool_response,
+              cwd: hookCwd,
+              gitBranch: input.git_branch,
+            },
+          });
+          process.stdout.write(JSON.stringify(response) + '\n');
+        }
       } catch {
         // Daemon communication failed — don't block the agent
         process.stdout.write('{}\n');

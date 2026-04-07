@@ -115,7 +115,7 @@ export interface ParsedStructure {
 export interface SemanticChunk {
   contentHash: string;
   content: string;
-  chunkType: string | null;
+  topicLabel: string | null;
   firstSeenAt: string;
 }
 
@@ -128,17 +128,27 @@ export interface SemanticChunkMention {
   createdAt: string;
 }
 
-export interface SemanticSupersedence {
-  oldHash: string;
-  newHash: string;
-  createdAt: string;
-}
-
 export interface SemanticRelation {
   id: number;
   chunkHash: string;
   targetType: string;
   targetHash: string;
+  createdAt: string;
+}
+
+export interface ChunkEmbedding {
+  chunkHash: string;
+  model: string;
+  dim: number;
+  vector: Buffer;
+  createdAt: string;
+}
+
+export interface TurnEmbedding {
+  turnId: number;
+  model: string;
+  dim: number;
+  vector: Buffer;
   createdAt: string;
 }
 

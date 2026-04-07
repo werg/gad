@@ -65,7 +65,7 @@ describe('Performance benchmarks', () => {
     for (let i = 0; i < 1000; i++) {
       const chunk = ctx.gad.createChunk({
         content: `Goal ${i}: implement feature ${i}`,
-        chunkType: 'goal',
+        topicLabel: 'feature-goals',
       });
       hashes.push(chunk.contentHash);
 

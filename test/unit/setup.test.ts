@@ -147,37 +147,94 @@ describe('setupHooks', () => {
     expect(existsSync(claudeMdPath)).toBe(true);
 
     const content = readFileSync(claudeMdPath, 'utf-8');
-    expect(content).toContain('gad');
+    // Heading and key concepts from the new gad-review-flavored section.
+    expect(content).toContain('## gad -- File Modification Tracking');
     expect(content).toContain('.gad/gad.db');
     expect(content).toContain('tracked_files');
-    expect(content).toContain('semantic_chunks');
-    expect(content).toContain('tool_call_reads');
+    expect(content).toContain('conversation_turns');
     expect(content).toContain('tool_call_mutations');
+    expect(content).toContain('Mental model');
+    // The new section has no normative-taxonomy queries.
+    expect(content).not.toContain("chunk_type = 'constraint'");
+    expect(content).not.toContain('semantic_supersedence');
   });
 
-  it('should not duplicate CLAUDE.md content if gad already mentioned in root CLAUDE.md', () => {
+  it('should leave .claude/CLAUDE.md alone when root CLAUDE.md owns the gad section', () => {
     const projectPath = join(tmpDir, 'my-project');
     mkdirSync(projectPath, { recursive: true });
 
-    // Create a root CLAUDE.md that already mentions gad
-    writeFileSync(join(projectPath, 'CLAUDE.md'), '# Project\n\nThis project uses gad for tracking.\n');
+    // Root CLAUDE.md already owns the gad section.
+    writeFileSync(
+      join(projectPath, 'CLAUDE.md'),
+      '# Project\n\n## gad -- File Modification Tracking\n\nUser-managed.\n',
+    );
 
     const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
     expect(result.claudeMdUpdated).toBe(false);
+    // .claude/CLAUDE.md should NOT have been created.
+    expect(existsSync(join(projectPath, '.claude', 'CLAUDE.md'))).toBe(false);
+    // And we should have warned the user.
+    expect(result.warnings.some((w) => w.includes('Root CLAUDE.md mentions gad'))).toBe(true);
   });
 
-  it('should not duplicate CLAUDE.md content if gad already mentioned in .claude/CLAUDE.md', () => {
+  it('should replace a stale gad section in .claude/CLAUDE.md with the current one', () => {
     const projectPath = join(tmpDir, 'my-project');
     const claudeDir = join(projectPath, '.claude');
     mkdirSync(claudeDir, { recursive: true });
 
-    // Create .claude/CLAUDE.md that already mentions gad
-    writeFileSync(join(claudeDir, 'CLAUDE.md'), '## gad tracking is enabled\n');
+    // Existing .claude/CLAUDE.md has a STALE gad section (mimicking an old gad version)
+    const stale = `# My Project
+
+Some user notes.
+
+## gad -- File Modification Tracking
+
+This is the OLD constraint-centric template.
+\`\`\`bash
+SELECT chunk_type FROM semantic_chunks WHERE chunk_type = 'constraint';
+\`\`\`
+
+## My other section
+
+Stuff after the gad section.
+`;
+    writeFileSync(join(claudeDir, 'CLAUDE.md'), stale);
 
     const result = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
 
-    expect(result.claudeMdUpdated).toBe(false);
+    expect(result.claudeMdUpdated).toBe(true);
+
+    const content = readFileSync(join(claudeDir, 'CLAUDE.md'), 'utf-8');
+    // User-owned content is preserved.
+    expect(content).toContain('# My Project');
+    expect(content).toContain('Some user notes.');
+    expect(content).toContain('## My other section');
+    expect(content).toContain('Stuff after the gad section.');
+    // The stale gad body is gone.
+    expect(content).not.toContain('OLD constraint-centric template');
+    expect(content).not.toContain("chunk_type = 'constraint'");
+    // The new gad body is present.
+    expect(content).toContain('Mental model');
+    expect(content).toContain('conversation_turns');
+    // Exactly one gad section, not duplicated.
+    const gadHeadings = content.match(/## gad -- File Modification Tracking/g);
+    expect(gadHeadings).toHaveLength(1);
+  });
+
+  it('should be idempotent on .claude/CLAUDE.md (second run produces byte-identical content)', () => {
+    const projectPath = join(tmpDir, 'my-project');
+    mkdirSync(projectPath, { recursive: true });
+
+    const r1 = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+    expect(r1.claudeMdUpdated).toBe(true);
+    const after1 = readFileSync(join(projectPath, '.claude', 'CLAUDE.md'), 'utf-8');
+
+    const r2 = setupHooks({ projectPath, gadRepoRoot: GAD_REPO_ROOT });
+    expect(r2.claudeMdUpdated).toBe(false);
+    const after2 = readFileSync(join(projectPath, '.claude', 'CLAUDE.md'), 'utf-8');
+
+    expect(after2).toBe(after1);
   });
 
   it('should append gad section to existing .claude/CLAUDE.md without gad content', () => {

@@ -118,21 +118,25 @@ WHERE tcr.tool_call_id = TOOL_CALL_ID_HERE;
 "
 ```
 
-## Semantic Graph Queries
+## Topical Signposts (Semantic Chunks)
 
-### What semantic chunks (goals, constraints, facts) exist?
+Topical signposts are short summaries pointing to evidence (files, code
+regions, conversation turns). They have no taxonomy — just a topic label,
+content, and back-links via mentions and relations.
+
+### List all topical signposts
 ```bash
 sqlite3 -header -column .gad/gad.db "
-SELECT content_hash, chunk_type, content, first_seen_at
+SELECT content_hash, topic_label, content, first_seen_at
 FROM semantic_chunks
 ORDER BY first_seen_at;
 "
 ```
 
-### What chunks relate to a specific file?
+### What signposts relate to a specific file?
 ```bash
 sqlite3 -header -column .gad/gad.db "
-SELECT sc.chunk_type, sc.content, sr.target_type, sr.target_hash
+SELECT sc.topic_label, sc.content, sr.target_type, sr.target_hash
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
 WHERE sr.target_type = 'blob'
@@ -142,7 +146,7 @@ WHERE sr.target_type = 'blob'
 "
 ```
 
-### What are the semantic relations for a chunk?
+### What are the relations for a signpost?
 ```bash
 sqlite3 -header -column .gad/gad.db "
 SELECT sr.target_type, sr.target_hash, sr.created_at
@@ -151,7 +155,7 @@ WHERE sr.chunk_hash = 'CHUNK_HASH_HERE';
 "
 ```
 
-### Get chunk provenance (who said it, when)
+### Get signpost provenance (who said it, when)
 ```bash
 sqlite3 -header -column .gad/gad.db "
 SELECT scm.attribution, scm.source_session_id, scm.source_turn_id, scm.created_at
@@ -160,18 +164,13 @@ WHERE scm.chunk_hash = 'CHUNK_HASH_HERE';
 "
 ```
 
-### Follow chunk supersedence chain
+### Which signposts cite a specific conversation turn?
 ```bash
 sqlite3 -header -column .gad/gad.db "
-SELECT ss.old_hash, ss.new_hash, ss.created_at,
-       sc_old.content AS old_content,
-       sc_new.content AS new_content
-FROM semantic_supersedence ss
-JOIN semantic_chunks sc_old ON ss.old_hash = sc_old.content_hash
-JOIN semantic_chunks sc_new ON ss.new_hash = sc_new.content_hash
-WHERE ss.old_hash = 'CHUNK_HASH_HERE'
-   OR ss.new_hash = 'CHUNK_HASH_HERE'
-ORDER BY ss.created_at;
+SELECT sc.topic_label, sc.content
+FROM semantic_chunks sc
+JOIN semantic_chunk_mentions scm ON sc.content_hash = scm.chunk_hash
+WHERE scm.source_turn_id = TURN_ID_HERE;
 "
 ```
 

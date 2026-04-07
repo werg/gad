@@ -12,6 +12,7 @@ interface PreState {
 }
 
 export interface ClaudeCodeHooks {
+  userPromptSubmit(prompt: string, timestamp?: string): void;
   preToolUse(toolName: string, toolInput: Record<string, unknown>, toolUseId: string): void;
   postToolUse(toolName: string, toolInput: Record<string, unknown>, toolResponse: unknown, toolUseId: string): void;
 }
@@ -29,6 +30,9 @@ export function createClaudeCodeHooks(params: {
   const preStates = new Map<string, PreState>();
   // Auto-create gad session if needed
   let gadSessionId: string | undefined;
+  // Track the most recent user turn so subsequent tool_calls can be linked to it
+  let currentTurnId: number | undefined;
+  let nextTurnIndex = 0;
 
   function ensureSession(): string {
     if (!gadSessionId) {
@@ -44,6 +48,18 @@ export function createClaudeCodeHooks(params: {
   }
 
   return {
+    userPromptSubmit(prompt: string, _timestamp?: string) {
+      const sessionId = ensureSession();
+      const turn = params.sessionTracker.recordTurn({
+        sessionId,
+        role: 'user',
+        content: prompt,
+        contentFormat: 'text',
+        turnIndex: nextTurnIndex++,
+      });
+      currentTurnId = turn.id;
+    },
+
     preToolUse(toolName: string, toolInput: Record<string, unknown>, toolUseId: string) {
       const preState: PreState = { beforeHashes: new Map() };
 
@@ -88,6 +104,7 @@ export function createClaudeCodeHooks(params: {
       const isMutation = ['Edit', 'Write'].includes(toolName);
       const handle = params.toolCallTracker.beginToolCall({
         sessionId,
+        turnId: currentTurnId,
         toolName,
         parameters: toolInput,
         isMutation,

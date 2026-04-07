@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestGad, type TestGad } from '../../helpers/test-gad.js';
 
-describe('Semantic Chunk Accuracy', () => {
+describe('Topical Signpost Accuracy', () => {
   let ctx: TestGad;
 
   beforeEach(() => {
@@ -12,100 +12,91 @@ describe('Semantic Chunk Accuracy', () => {
 
   afterEach(() => ctx.cleanup());
 
-  it('chunks are created with correct type and content', () => {
+  it('signposts are created with topic label and content', () => {
     const { gad } = ctx;
 
-    const goal = gad.createChunk({
-      content: 'Implement retry logic with exponential backoff',
-      chunkType: 'goal',
+    const sp1 = gad.createChunk({
+      content: 'Retry policy and timeout configuration for outbound requests',
+      topicLabel: 'retry-policy',
       attribution: 'user',
     });
-    const constraint = gad.createChunk({
-      content: 'Maximum 3 retries with 1s base delay',
-      chunkType: 'constraint',
-      attribution: 'user',
-    });
-    const fact = gad.createChunk({
-      content: 'Current timeout is 5000ms',
-      chunkType: 'fact',
-      attribution: 'system',
-    });
 
-    expect(goal.chunkType).toBe('goal');
-    expect(constraint.chunkType).toBe('constraint');
-    expect(fact.chunkType).toBe('fact');
-
-    // Content should be stored and retrievable
-    expect(goal.content).toBe('Implement retry logic with exponential backoff');
-    expect(gad.blobs.exists(goal.contentHash)).toBe(true);
+    expect(sp1.topicLabel).toBe('retry-policy');
+    expect(sp1.content).toBe(
+      'Retry policy and timeout configuration for outbound requests',
+    );
+    // Content is stored in the CAS
+    expect(gad.blobs.exists(sp1.contentHash)).toBe(true);
   });
 
-  it('chunks can be retrieved by type', () => {
+  it('signposts without a topic label default to null', () => {
+    const { gad } = ctx;
+    const sp = gad.createChunk({ content: 'Unlabeled signpost' });
+    expect(sp.topicLabel).toBeNull();
+  });
+
+  it('listChunks returns every signpost without filtering by any taxonomy', () => {
     const { gad } = ctx;
 
-    gad.createChunk({ content: 'Goal A', chunkType: 'goal' });
-    gad.createChunk({ content: 'Goal B', chunkType: 'goal' });
-    gad.createChunk({ content: 'Constraint A', chunkType: 'constraint' });
-    gad.createChunk({ content: 'Fact A', chunkType: 'fact' });
+    gad.createChunk({ content: 'One', topicLabel: 'topic-a' });
+    gad.createChunk({ content: 'Two', topicLabel: 'topic-a' });
+    gad.createChunk({ content: 'Three', topicLabel: 'topic-b' });
+    gad.createChunk({ content: 'Four' });
 
-    const goals = gad.getActiveChunks({ chunkTypes: ['goal'] });
-    expect(goals.length).toBe(2);
-    expect(goals.every((c) => c.chunkType === 'goal')).toBe(true);
-
-    const constraints = gad.getActiveChunks({ chunkTypes: ['constraint'] });
-    expect(constraints.length).toBe(1);
-
-    const facts = gad.getActiveChunks({ chunkTypes: ['fact'] });
-    expect(facts.length).toBe(1);
+    const all = gad.listChunks();
+    expect(all).toHaveLength(4);
+    // Topic labels are preserved but not used for filtering.
+    const labels = all.map((c) => c.topicLabel).sort();
+    expect(labels).toEqual([null, 'topic-a', 'topic-a', 'topic-b']);
   });
 
-  it('relations link chunks to correct blob hashes', () => {
+  it('relations link signposts to file blob hashes', () => {
     const { gad } = ctx;
 
     // Snapshot the config file to get its content hash
     const snapshot = gad.snapshotFile('src/config.ts');
     const blobHash = snapshot.contentHash;
 
-    // Create a chunk related to the file blob
-    const chunk = gad.createChunk({
-      content: 'Config file has retry and timeout constants',
-      chunkType: 'fact',
+    // Create a signpost related to the file blob
+    const sp = gad.createChunk({
+      content: 'Config file defines retry and timeout constants',
+      topicLabel: 'config-constants',
       relations: [{ targetType: 'blob', targetHash: blobHash }],
     });
 
     // Verify the relation exists
-    const relations = gad.semantic.getRelationsFor(chunk.contentHash);
-    expect(relations.length).toBe(1);
+    const relations = gad.semantic.getRelationsFor(sp.contentHash);
+    expect(relations).toHaveLength(1);
     expect(relations[0].targetType).toBe('blob');
     expect(relations[0].targetHash).toBe(blobHash);
 
-    // Verify we can find the chunk via the relation target
+    // Verify we can find the signpost via the relation target
     const found = gad.semantic.getChunksFor('blob', blobHash);
-    expect(found.length).toBe(1);
-    expect(found[0].contentHash).toBe(chunk.contentHash);
+    expect(found).toHaveLength(1);
+    expect(found[0].contentHash).toBe(sp.contentHash);
   });
 
-  it('chunks with same content produce same hash (deduplication)', () => {
+  it('signposts with same content dedupe by hash but preserve multiple mentions', () => {
     const { gad } = ctx;
 
-    const chunk1 = gad.createChunk({
-      content: 'Identical content',
-      chunkType: 'fact',
+    const sp1 = gad.createChunk({
+      content: 'Identical signpost content',
+      topicLabel: 'dup',
       attribution: 'session-1',
     });
-    const chunk2 = gad.createChunk({
-      content: 'Identical content',
-      chunkType: 'fact',
+    const sp2 = gad.createChunk({
+      content: 'Identical signpost content',
+      topicLabel: 'dup',
       attribution: 'session-2',
     });
 
-    // Same content = same hash
-    expect(chunk1.contentHash).toBe(chunk2.contentHash);
+    // Same content = same hash (content-addressed)
+    expect(sp1.contentHash).toBe(sp2.contentHash);
 
     // But two mentions should exist
-    const mentions = gad.chunks.getChunkMentions(chunk1.contentHash);
-    expect(mentions.length).toBe(2);
-    expect(mentions.map((m) => m.attribution)).toContain('session-1');
-    expect(mentions.map((m) => m.attribution)).toContain('session-2');
+    const mentions = gad.chunks.getChunkMentions(sp1.contentHash);
+    expect(mentions).toHaveLength(2);
+    const attrs = mentions.map((m) => m.attribution).sort();
+    expect(attrs).toEqual(['session-1', 'session-2']);
   });
 });

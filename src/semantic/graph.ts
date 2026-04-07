@@ -8,7 +8,7 @@ import type {
 interface ChunkRow {
   content_hash: string;
   content: string;
-  chunk_type: string | null;
+  topic_label: string | null;
   first_seen_at: string;
 }
 
@@ -24,7 +24,7 @@ function rowToChunk(row: ChunkRow): SemanticChunk {
   return {
     contentHash: row.content_hash,
     content: row.content,
-    chunkType: row.chunk_type,
+    topicLabel: row.topic_label,
     firstSeenAt: row.first_seen_at,
   };
 }
@@ -57,38 +57,14 @@ export class SemanticGraph {
   getChunksFor(
     targetType: string,
     targetHash: string,
-    opts?: {
-      chunkTypes?: string[];
-      includeSuperseded?: boolean;
-    },
   ): SemanticChunk[] {
-    const conditions: string[] = [
-      'r.target_type = ?',
-      'r.target_hash = ?',
-    ];
-    const queryParams: unknown[] = [targetType, targetHash];
-
-    if (!opts?.includeSuperseded) {
-      conditions.push(
-        'sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)',
-      );
-    }
-
-    if (opts?.chunkTypes && opts.chunkTypes.length > 0) {
-      const placeholders = opts.chunkTypes.map(() => '?').join(', ');
-      conditions.push(`sc.chunk_type IN (${placeholders})`);
-      queryParams.push(...opts.chunkTypes);
-    }
-
-    const whereClause = `WHERE ${conditions.join(' AND ')}`;
-
     const rows = this.db.query<ChunkRow>(
       `SELECT DISTINCT sc.*
        FROM semantic_relations r
        JOIN semantic_chunks sc ON sc.content_hash = r.chunk_hash
-       ${whereClause}
+       WHERE r.target_type = ? AND r.target_hash = ?
        ORDER BY sc.first_seen_at`,
-      queryParams,
+      [targetType, targetHash],
     );
 
     return rows.map(rowToChunk);
@@ -108,7 +84,6 @@ export class SemanticGraph {
     opts?: {
       maxDepth?: number;
       targetTypes?: string[];
-      includeSuperseded?: boolean;
     },
   ): DependencyGraph {
     const maxDepth = opts?.maxDepth ?? 5;
@@ -165,7 +140,6 @@ export class SemanticGraph {
         const relatedChunks = this.getChunksForInternal(
           rel.target_type,
           rel.target_hash,
-          opts?.includeSuperseded ?? false,
         );
 
         for (const chunk of relatedChunks) {
@@ -204,23 +178,13 @@ export class SemanticGraph {
   private getChunksForInternal(
     targetType: string,
     targetHash: string,
-    includeSuperseded: boolean,
   ): ChunkRow[] {
-    const conditions = ['r.target_type = ?', 'r.target_hash = ?'];
-    const params: unknown[] = [targetType, targetHash];
-
-    if (!includeSuperseded) {
-      conditions.push(
-        'sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)',
-      );
-    }
-
     return this.db.query<ChunkRow>(
       `SELECT DISTINCT sc.*
        FROM semantic_relations r
        JOIN semantic_chunks sc ON sc.content_hash = r.chunk_hash
-       WHERE ${conditions.join(' AND ')}`,
-      params,
+       WHERE r.target_type = ? AND r.target_hash = ?`,
+      [targetType, targetHash],
     );
   }
 }

@@ -43,17 +43,17 @@ describe('Daemon CLI integration', () => {
 
       daemon.setHandler((req) => {
         try {
-          const { sessionId, toolName, toolUseId, toolInput, toolResponse, gitBranch } = req.params;
-          const hooks = getHooks(sessionId);
-
           if (req.method === 'preToolUse') {
-            hooks.preToolUse(toolName, toolInput, toolUseId);
-            return { ok: true };
-          } else if (req.method === 'postToolUse') {
-            hooks.postToolUse(toolName, toolInput, toolResponse, toolUseId);
+            const { sessionId, toolName, toolUseId, toolInput } = req.params;
+            getHooks(sessionId).preToolUse(toolName, toolInput, toolUseId);
             return { ok: true };
           }
-          return { ok: false, error: `Unknown method: ${req.method}` };
+          if (req.method === 'postToolUse') {
+            const { sessionId, toolName, toolUseId, toolInput, toolResponse } = req.params;
+            getHooks(sessionId).postToolUse(toolName, toolInput, toolResponse, toolUseId);
+            return { ok: true };
+          }
+          return { ok: false, error: `Unknown method: ${(req as { method: string }).method}` };
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
@@ -125,6 +125,99 @@ describe('Daemon CLI integration', () => {
       }
     });
 
+    it('should handle userPromptSubmit and link subsequent tool calls to the user turn', async () => {
+      const gad = Gad.init(repoPath);
+      const gadDir = join(repoPath, '.gad');
+
+      mkdirSync(join(repoPath, 'src'), { recursive: true });
+      writeFileSync(join(repoPath, 'src', 'test.ts'), 'const x = 1;');
+
+      const daemon = new DaemonServer(gadDir);
+      const hookInstances = new Map<string, ReturnType<typeof createClaudeCodeHooks>>();
+
+      function getHooks(sessionId: string) {
+        if (!hookInstances.has(sessionId)) {
+          hookInstances.set(sessionId, gad.createClaudeCodeHooks(sessionId));
+        }
+        return hookInstances.get(sessionId)!;
+      }
+
+      daemon.setHandler((req) => {
+        try {
+          if (req.method === 'userPromptSubmit') {
+            const { sessionId, prompt, timestamp } = req.params;
+            getHooks(sessionId).userPromptSubmit(prompt, timestamp);
+            return { ok: true };
+          }
+          if (req.method === 'preToolUse') {
+            const { sessionId, toolName, toolUseId, toolInput } = req.params;
+            getHooks(sessionId).preToolUse(toolName, toolInput, toolUseId);
+            return { ok: true };
+          }
+          if (req.method === 'postToolUse') {
+            const { sessionId, toolName, toolUseId, toolInput, toolResponse } = req.params;
+            getHooks(sessionId).postToolUse(toolName, toolInput, toolResponse, toolUseId);
+            return { ok: true };
+          }
+          return { ok: false, error: 'unknown' };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      });
+
+      await daemon.start();
+      try {
+        const client = new DaemonClient(join(gadDir, 'gad.sock'));
+
+        // 1) User submits a prompt
+        const promptResp = await client.send({
+          method: 'userPromptSubmit',
+          params: {
+            sessionId: 'turn-link-session',
+            prompt: 'read the test file',
+            cwd: repoPath,
+          },
+        });
+        expect(promptResp.ok).toBe(true);
+
+        // 2) A tool call follows
+        await client.send({
+          method: 'preToolUse',
+          params: {
+            sessionId: 'turn-link-session',
+            toolName: 'Read',
+            toolUseId: 'tu-r',
+            toolInput: { file_path: join(repoPath, 'src', 'test.ts') },
+            cwd: repoPath,
+          },
+        });
+        await client.send({
+          method: 'postToolUse',
+          params: {
+            sessionId: 'turn-link-session',
+            toolName: 'Read',
+            toolUseId: 'tu-r',
+            toolInput: { file_path: join(repoPath, 'src', 'test.ts') },
+            toolResponse: 'const x = 1;',
+            cwd: repoPath,
+          },
+        });
+
+        // 3) Verify the turn was created and the tool call links to it
+        const turns = gad.sessions.getTurns('turn-link-session');
+        expect(turns).toHaveLength(1);
+        expect(turns[0].role).toBe('user');
+        expect(turns[0].content).toBe('read the test file');
+
+        const toolCalls = gad.toolCalls.getToolCalls('turn-link-session');
+        expect(toolCalls).toHaveLength(1);
+        expect(toolCalls[0].turnId).toBe(turns[0].id);
+      } finally {
+        daemon.stop();
+        gad.close();
+      }
+    });
+
     it('should manage multiple sessions via hookInstances map', async () => {
       const gad = Gad.init(repoPath);
       const gadDir = join(repoPath, '.gad');
@@ -144,13 +237,14 @@ describe('Daemon CLI integration', () => {
       }
 
       daemon.setHandler((req) => {
-        const { sessionId, toolName, toolUseId, toolInput, toolResponse } = req.params;
-        const hooks = getHooks(sessionId);
         if (req.method === 'preToolUse') {
-          hooks.preToolUse(toolName, toolInput, toolUseId);
+          const { sessionId, toolName, toolUseId, toolInput } = req.params;
+          getHooks(sessionId).preToolUse(toolName, toolInput, toolUseId);
           return { ok: true };
-        } else if (req.method === 'postToolUse') {
-          hooks.postToolUse(toolName, toolInput, toolResponse, toolUseId);
+        }
+        if (req.method === 'postToolUse') {
+          const { sessionId, toolName, toolUseId, toolInput, toolResponse } = req.params;
+          getHooks(sessionId).postToolUse(toolName, toolInput, toolResponse, toolUseId);
           return { ok: true };
         }
         return { ok: false, error: 'unknown' };

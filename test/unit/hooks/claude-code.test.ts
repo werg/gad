@@ -244,6 +244,71 @@ describe('ClaudeCodeHooks', () => {
     });
   });
 
+  describe('userPromptSubmit and turn linkage', () => {
+    it('should create a user turn when userPromptSubmit is called', () => {
+      const hooks = makeHooks();
+
+      hooks.userPromptSubmit('please refactor the auth module');
+
+      const turns = sessionTracker.getTurns(sessionId);
+      expect(turns).toHaveLength(1);
+      expect(turns[0].role).toBe('user');
+      expect(turns[0].content).toBe('please refactor the auth module');
+      expect(turns[0].turnIndex).toBe(0);
+    });
+
+    it('should link subsequent tool calls to the most recent user turn', () => {
+      const hooks = makeHooks();
+
+      hooks.userPromptSubmit('read the hello file');
+
+      hooks.preToolUse('Read', { file_path: join(repoPath, 'src', 'hello.ts') }, 'tu-r1');
+      hooks.postToolUse('Read', { file_path: join(repoPath, 'src', 'hello.ts') }, 'export const hello = "world";', 'tu-r1');
+
+      const turns = sessionTracker.getTurns(sessionId);
+      expect(turns).toHaveLength(1);
+      const userTurn = turns[0];
+
+      const toolCalls = toolCallTracker.getToolCalls(sessionId);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].turnId).toBe(userTurn.id);
+    });
+
+    it('should re-link tool calls when a new user prompt arrives', () => {
+      const hooks = makeHooks();
+
+      hooks.userPromptSubmit('first prompt');
+      hooks.preToolUse('Grep', { pattern: 'a' }, 'tu-1');
+      hooks.postToolUse('Grep', { pattern: 'a' }, 'result-a', 'tu-1');
+
+      hooks.userPromptSubmit('second prompt');
+      hooks.preToolUse('Grep', { pattern: 'b' }, 'tu-2');
+      hooks.postToolUse('Grep', { pattern: 'b' }, 'result-b', 'tu-2');
+
+      const turns = sessionTracker.getTurns(sessionId);
+      expect(turns).toHaveLength(2);
+      expect(turns[0].content).toBe('first prompt');
+      expect(turns[1].content).toBe('second prompt');
+
+      const toolCalls = toolCallTracker.getToolCalls(sessionId);
+      expect(toolCalls).toHaveLength(2);
+      expect(toolCalls[0].turnId).toBe(turns[0].id);
+      expect(toolCalls[1].turnId).toBe(turns[1].id);
+    });
+
+    it('should leave turn_id null when no userPromptSubmit was called', () => {
+      const hooks = makeHooks();
+
+      // No userPromptSubmit — tool fires anyway (e.g. agent acted before any prompt was captured)
+      hooks.preToolUse('Grep', { pattern: 'x' }, 'tu-x');
+      hooks.postToolUse('Grep', { pattern: 'x' }, 'result', 'tu-x');
+
+      const toolCalls = toolCallTracker.getToolCalls(sessionId);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].turnId).toBeNull();
+    });
+  });
+
   describe('session auto-creation', () => {
     it('should auto-create session on first postToolUse', () => {
       const hooks = makeHooks();

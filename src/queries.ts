@@ -90,7 +90,7 @@ function mapSemanticChunk(row: any): SemanticChunk {
   return {
     contentHash: row.content_hash,
     content: row.content,
-    chunkType: row.chunk_type,
+    topicLabel: row.topic_label,
     firstSeenAt: row.first_seen_at,
   };
 }
@@ -235,8 +235,8 @@ export function getChangeContext(
     [toolCallId],
   );
 
-  // Get related chunks (chunks related to the mutated file's content hashes
-  // via any target type — blob, parsed_structure, etc.)
+  // Get related chunks (topical signposts related to the mutated file's
+  // content hashes via any target type — blob, parsed_structure, etc.)
   let relatedChunks: SemanticChunk[] = [];
   if (mutation) {
     const hashes = [mutation.beforeHash, mutation.afterHash].filter(Boolean);
@@ -248,7 +248,6 @@ export function getChangeContext(
         SELECT DISTINCT sc.* FROM semantic_chunks sc
         JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
         WHERE sr.target_hash IN (${placeholders})
-          AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
         `,
         hashes,
       );
@@ -262,7 +261,6 @@ export function getChangeContext(
         JOIN parsed_structures ps ON sr.target_hash = ps.content_hash
           AND sr.target_type = 'parsed_structure'
         WHERE ps.file_content_hash IN (${placeholders})
-          AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
         `,
         hashes,
       );
@@ -403,9 +401,7 @@ export function getRelatedChunks(
   db: Database,
   filePath: string,
   opts?: {
-    chunkTypes?: string[];
     branch?: string;
-    includeSuperseded?: boolean;
   },
 ): SemanticChunk[] {
   let fvWhere = 'WHERE path = ?';
@@ -419,7 +415,7 @@ export function getRelatedChunks(
   // Find chunks related via any target type (blob, parsed_structure, etc.)
   // whose target_hash matches a file version content_hash directly,
   // or a parsed structure derived from a file version.
-  let sql = `
+  const sql = `
     SELECT DISTINCT sc.* FROM semantic_chunks sc
     JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
     WHERE (
@@ -440,95 +436,8 @@ export function getRelatedChunks(
   // Duplicate params for the second subquery
   params.push(...params.slice(0));
 
-  if (!opts?.includeSuperseded) {
-    sql += ' AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)';
-  }
-
-  if (opts?.chunkTypes && opts.chunkTypes.length > 0) {
-    sql += ` AND sc.chunk_type IN (${opts.chunkTypes.map(() => '?').join(',')})`;
-    params.push(...opts.chunkTypes);
-  }
-
   const rows = db.query<any>(sql, params);
   return rows.map(mapSemanticChunk);
-}
-
-/**
- * Find pairs of active (non-superseded) semantic chunks that share
- * relation targets -- potential contradictions.
- */
-export function findPotentialContradictions(
-  db: Database,
-  opts?: {
-    targetType?: string;
-    targetHash?: string;
-    minOverlap?: number;
-  },
-): Array<{
-  chunkA: SemanticChunk;
-  chunkB: SemanticChunk;
-  sharedTargets: Array<{ targetType: string; targetHash: string }>;
-  overlapCount: number;
-}> {
-  const minOverlap = opts?.minOverlap ?? 1;
-
-  let sql = `
-    SELECT sr1.chunk_hash as hash_a, sr2.chunk_hash as hash_b,
-           COUNT(*) as overlap_count
-    FROM semantic_relations sr1
-    JOIN semantic_relations sr2 ON sr1.target_type = sr2.target_type
-      AND sr1.target_hash = sr2.target_hash
-      AND sr1.chunk_hash < sr2.chunk_hash
-    WHERE sr1.chunk_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-      AND sr2.chunk_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-  `;
-  const params: unknown[] = [];
-
-  if (opts?.targetType) {
-    sql += ' AND sr1.target_type = ?';
-    params.push(opts.targetType);
-  }
-  if (opts?.targetHash) {
-    sql += ' AND sr1.target_hash = ?';
-    params.push(opts.targetHash);
-  }
-
-  sql += ` GROUP BY sr1.chunk_hash, sr2.chunk_hash HAVING overlap_count >= ?`;
-  params.push(minOverlap);
-  sql += ' ORDER BY overlap_count DESC';
-
-  const pairs = db.query<any>(sql, params);
-
-  return pairs.map((p: any) => {
-    const chunkARows = db.query<any>(
-      'SELECT * FROM semantic_chunks WHERE content_hash = ?',
-      [p.hash_a],
-    );
-    const chunkBRows = db.query<any>(
-      'SELECT * FROM semantic_chunks WHERE content_hash = ?',
-      [p.hash_b],
-    );
-
-    const sharedTargetsRows = db.query<any>(
-      `
-      SELECT sr1.target_type, sr1.target_hash
-      FROM semantic_relations sr1
-      JOIN semantic_relations sr2 ON sr1.target_type = sr2.target_type AND sr1.target_hash = sr2.target_hash
-      WHERE sr1.chunk_hash = ? AND sr2.chunk_hash = ?
-      `,
-      [p.hash_a, p.hash_b],
-    );
-
-    return {
-      chunkA: mapSemanticChunk(chunkARows[0]),
-      chunkB: mapSemanticChunk(chunkBRows[0]),
-      sharedTargets: sharedTargetsRows.map((r: any) => ({
-        targetType: r.target_type,
-        targetHash: r.target_hash,
-      })),
-      overlapCount: p.overlap_count as number,
-    };
-  });
 }
 
 /**
@@ -662,82 +571,3 @@ export function getFileTimeline(
   });
 }
 
-/**
- * Walk the supersedence chain in both directions from a chunk hash,
- * returning predecessors, successors, and the full ordered chain.
- */
-export function getSupersedenceHistory(
-  db: Database,
-  chunkHash: string,
-): {
-  predecessors: SemanticChunk[];
-  successors: SemanticChunk[];
-  chain: SemanticChunk[];
-} {
-  // Walk backward: find chunks where this hash is new_hash
-  const predecessors: SemanticChunk[] = [];
-  const visited = new Set<string>();
-  function walkBack(hash: string): void {
-    if (visited.has(hash)) return;
-    visited.add(hash);
-    const prevs = db.query<any>(
-      'SELECT old_hash FROM semantic_supersedence WHERE new_hash = ?',
-      [hash],
-    );
-    for (const p of prevs) {
-      const chunks = db.query<any>(
-        'SELECT * FROM semantic_chunks WHERE content_hash = ?',
-        [p.old_hash],
-      );
-      if (chunks.length > 0) {
-        predecessors.push(mapSemanticChunk(chunks[0]));
-        walkBack(p.old_hash);
-      }
-    }
-  }
-  walkBack(chunkHash);
-
-  // Walk forward: find chunks where this hash is old_hash
-  const successors: SemanticChunk[] = [];
-  const visited2 = new Set<string>();
-  function walkForward(hash: string): void {
-    if (visited2.has(hash)) return;
-    visited2.add(hash);
-    const nexts = db.query<any>(
-      'SELECT new_hash FROM semantic_supersedence WHERE old_hash = ?',
-      [hash],
-    );
-    for (const n of nexts) {
-      const chunks = db.query<any>(
-        'SELECT * FROM semantic_chunks WHERE content_hash = ?',
-        [n.new_hash],
-      );
-      if (chunks.length > 0) {
-        successors.push(mapSemanticChunk(chunks[0]));
-        walkForward(n.new_hash);
-      }
-    }
-  }
-  walkForward(chunkHash);
-
-  // Build full chain sorted by first_seen_at
-  const current = db.query<any>(
-    'SELECT * FROM semantic_chunks WHERE content_hash = ?',
-    [chunkHash],
-  );
-  const allChunks = [...predecessors];
-  if (current.length > 0) allChunks.push(mapSemanticChunk(current[0]));
-  allChunks.push(...successors);
-
-  // Deduplicate and sort
-  const seen = new Set<string>();
-  const chain = allChunks
-    .filter((c) => {
-      if (seen.has(c.contentHash)) return false;
-      seen.add(c.contentHash);
-      return true;
-    })
-    .sort((a, b) => a.firstSeenAt.localeCompare(b.firstSeenAt));
-
-  return { predecessors, successors, chain };
-}

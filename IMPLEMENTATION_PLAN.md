@@ -1,5 +1,21 @@
 # gad — Implementation Plan
 
+> **HISTORICAL NOTE (2026-04-07):** This document describes the *original*
+> implementation plan that gad was built against. Several features
+> described here — specifically the `chunk_type` taxonomy
+> (goal/constraint/fact/decision/risk), `semantic_supersedence`,
+> `supersedeChunk`, `getChunkChain`, `getActiveChunks`,
+> `findPotentialContradictions`, and `getSupersedenceHistory` — were
+> **deliberately removed** in the topical-signposts refactor. The
+> contradiction-detection machinery and supersedence are now
+> traversal-time judgments made by the walking agent (see `gad-review`
+> skill), not stored structures.
+>
+> For the current state of the system, see `DESIGN.md` and `README.md`.
+> Sections below that describe removed features are preserved as a
+> historical record of what was built, not as a description of what
+> exists today.
+
 ## Overview
 
 This document breaks the implementation into phases organized into **7 waves of parallel agents**. Within each wave, independent phases run concurrently on separate agents. Each wave's output is the input for the next.

@@ -61,6 +61,8 @@ export function createAgentHooks(params: {
   const preStates = new Map<string, PreState>();
   const sessionStack: string[] = [];
   let turnIndex = 0;
+  // Track the most recent recorded turn id per session so tool_calls can be linked
+  const currentTurnIdBySession = new Map<string, number>();
   let sessionEndedCleanly = false;
   const sessionSource = params.options?.sessionSource ?? 'agents_sdk';
 
@@ -171,6 +173,7 @@ export function createAgentHooks(params: {
 
         const handle = params.toolCallTracker.beginToolCall({
           sessionId: sid,
+          turnId: currentTurnIdBySession.get(sid),
           toolName,
           parameters: toolInput,
           isMutation,
@@ -286,7 +289,7 @@ export function createAgentHooks(params: {
         ? msg.message.content
         : JSON.stringify(msg.message.content);
       const contentFormat = typeof msg.message.content === 'string' ? 'text' : 'json';
-      params.sessionTracker.recordTurn({
+      const turn = params.sessionTracker.recordTurn({
         sessionId: sid,
         role: 'assistant',
         content,
@@ -294,6 +297,7 @@ export function createAgentHooks(params: {
         turnIndex: turnIndex++,
         tokenCount: msg.message.usage?.output_tokens,
       });
+      currentTurnIdBySession.set(sid, turn.id);
     } else if (msg.type === 'user' && msg.message) {
       const sid = ensureSession();
       const content = typeof msg.message.content === 'string'
@@ -310,13 +314,14 @@ export function createAgentHooks(params: {
       }
 
       const contentFormat = typeof msg.message.content === 'string' ? 'text' : 'json';
-      params.sessionTracker.recordTurn({
+      const turn = params.sessionTracker.recordTurn({
         sessionId: sid,
         role,
         content,
         contentFormat,
         turnIndex: turnIndex++,
       });
+      currentTurnIdBySession.set(sid, turn.id);
     } else if (msg.type === 'result') {
       sessionEndedCleanly = true;
       const sid = currentSessionId();

@@ -164,6 +164,113 @@ describe('AgentHooks (Agents SDK Integration)', () => {
     });
   });
 
+  describe('turn linkage on tool calls', () => {
+    it('should link tool calls to the most recent recorded turn', () => {
+      hooks.recordMessage({ type: 'system', subtype: 'init', session_id: 'turn-link-1' });
+
+      // User asks something
+      hooks.recordMessage({
+        type: 'user',
+        message: { role: 'user', content: 'please grep for foo' },
+      });
+
+      // Assistant emits a tool_use (this is the turn that "produces" the tool call)
+      hooks.recordMessage({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Searching...' },
+            { type: 'tool_use', id: 'tu-grep', name: 'Grep', input: { pattern: 'foo' } },
+          ],
+        },
+      });
+
+      // Then PreToolUse / PostToolUse fire as the tool actually runs
+      hooks.sdkHooks.PreToolUse[0].callback(
+        { hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'foo' } },
+        'tu-grep',
+      );
+      hooks.sdkHooks.PostToolUse[0].callback(
+        {
+          hook_event_name: 'PostToolUse',
+          tool_name: 'Grep',
+          tool_input: { pattern: 'foo' },
+          tool_response: 'src/a.ts: foo',
+        },
+        'tu-grep',
+      );
+
+      const sid = hooks.getSessionId()!;
+      const turns = sessionTracker.getTurns(sid);
+      const assistantTurn = turns.find((t) => t.role === 'assistant')!;
+      expect(assistantTurn).toBeDefined();
+
+      const toolCalls = toolCallTracker.getToolCalls(sid);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].turnId).toBe(assistantTurn.id);
+    });
+
+    it('should re-link tool calls when a new assistant turn arrives', () => {
+      hooks.recordMessage({ type: 'system', subtype: 'init', session_id: 'turn-link-2' });
+
+      hooks.recordMessage({
+        type: 'user',
+        message: { role: 'user', content: 'first request' },
+      });
+      hooks.recordMessage({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu-1', name: 'Grep', input: { pattern: 'a' } }],
+        },
+      });
+      hooks.sdkHooks.PreToolUse[0].callback(
+        { hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'a' } },
+        'tu-1',
+      );
+      hooks.sdkHooks.PostToolUse[0].callback(
+        { hook_event_name: 'PostToolUse', tool_name: 'Grep', tool_input: { pattern: 'a' }, tool_response: 'r1' },
+        'tu-1',
+      );
+
+      // Tool result comes back, then a new assistant turn with a new tool call
+      hooks.recordMessage({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'r1' }],
+        },
+      });
+      hooks.recordMessage({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu-2', name: 'Grep', input: { pattern: 'b' } }],
+        },
+      });
+      hooks.sdkHooks.PreToolUse[0].callback(
+        { hook_event_name: 'PreToolUse', tool_name: 'Grep', tool_input: { pattern: 'b' } },
+        'tu-2',
+      );
+      hooks.sdkHooks.PostToolUse[0].callback(
+        { hook_event_name: 'PostToolUse', tool_name: 'Grep', tool_input: { pattern: 'b' }, tool_response: 'r2' },
+        'tu-2',
+      );
+
+      const sid = hooks.getSessionId()!;
+      const turns = sessionTracker.getTurns(sid);
+      const assistantTurns = turns.filter((t) => t.role === 'assistant');
+      expect(assistantTurns).toHaveLength(2);
+
+      const toolCalls = toolCallTracker.getToolCalls(sid);
+      expect(toolCalls).toHaveLength(2);
+      // Each tool call should be linked to its emitting assistant turn
+      expect(toolCalls[0].turnId).toBe(assistantTurns[0].id);
+      expect(toolCalls[1].turnId).toBe(assistantTurns[1].id);
+    });
+  });
+
   describe('sdkHooks.PreToolUse', () => {
     it('should snapshot before hash for Edit tool', () => {
       const fullPath = join(repoPath, testFilePath);

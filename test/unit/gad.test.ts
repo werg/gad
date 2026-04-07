@@ -267,8 +267,8 @@ describe('Gad', () => {
     it('should create chunks and relate them', () => {
       const gad = Gad.init(tmpDir);
       try {
-        const chunk1 = gad.createChunk({ content: 'chunk alpha', chunkType: 'decision' });
-        const chunk2 = gad.createChunk({ content: 'chunk beta', chunkType: 'rationale' });
+        const chunk1 = gad.createChunk({ content: 'chunk alpha', topicLabel: 'topic-a' });
+        const chunk2 = gad.createChunk({ content: 'chunk beta', topicLabel: 'topic-b' });
 
         gad.relateChunk(chunk1.contentHash, 'chunk', chunk2.contentHash);
 
@@ -280,17 +280,16 @@ describe('Gad', () => {
       }
     });
 
-    it('should supersede chunks', () => {
+    it('should list chunks', () => {
       const gad = Gad.init(tmpDir);
       try {
-        const chunk1 = gad.createChunk({ content: 'old idea' });
-        const chunk2 = gad.createChunk({ content: 'new idea' });
-        gad.supersedeChunk(chunk1.contentHash, chunk2.contentHash);
+        const chunk1 = gad.createChunk({ content: 'first idea' });
+        const chunk2 = gad.createChunk({ content: 'second idea' });
 
-        const active = gad.getActiveChunks();
-        const hashes = active.map((c) => c.contentHash);
+        const all = gad.listChunks();
+        const hashes = all.map((c) => c.contentHash);
+        expect(hashes).toContain(chunk1.contentHash);
         expect(hashes).toContain(chunk2.contentHash);
-        expect(hashes).not.toContain(chunk1.contentHash);
       } finally {
         gad.close();
       }

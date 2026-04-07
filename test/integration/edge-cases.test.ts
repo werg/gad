@@ -82,7 +82,7 @@ describe('Edge cases integration', () => {
     // Also test storing unicode as a semantic chunk
     const chunk = gad.createChunk({
       content: 'Decision: Use \u4E2D\u6587 for labels \u{1F389}',
-      chunkType: 'decision',
+      topicLabel: 'i18n',
     });
     expect(chunk.content).toBe('Decision: Use \u4E2D\u6587 for labels \u{1F389}');
 

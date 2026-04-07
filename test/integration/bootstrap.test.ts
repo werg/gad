@@ -67,7 +67,7 @@ describe('Semantic Bootstrap', () => {
     expect(result).toHaveProperty('config');
 
     // Verify chunks are in the database
-    const activeChunks = ctx.gad.getActiveChunks();
+    const activeChunks = ctx.gad.listChunks();
     expect(activeChunks.length).toBeGreaterThanOrEqual(result.chunks.length);
 
     // Verify at least one chunk has relations
@@ -86,12 +86,15 @@ describe('Semantic Bootstrap', () => {
     const sessions = ctx.gad.sessions.getSessions();
     expect(sessions.length).toBeGreaterThanOrEqual(1);
 
-    // If config was produced, verify CLAUDE.md was updated
+    // If config was produced, verify CLAUDE.md got the project-specific section.
+    // bootstrap is additive — it writes ONLY the '## gad -- Project-specific
+    // instructions' section. The main '## gad -- File Modification Tracking'
+    // section is owned by setup.ts and is NOT touched here.
     if (result.config) {
       const claudeMdPath = join(ctx.repoPath, '.claude', 'CLAUDE.md');
       expect(existsSync(claudeMdPath)).toBe(true);
       const claudeContent = readFileSync(claudeMdPath, 'utf-8');
-      expect(claudeContent).toContain('## gad -- File Modification Tracking');
+      expect(claudeContent).toContain('## gad -- Project-specific instructions');
 
       // Check for project-specific sections if the config has them
       if (result.config.claudeInstructions?.length) {

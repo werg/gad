@@ -91,13 +91,11 @@ WHERE tc.session_id = (SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1)
   AND tc.id < (SELECT id FROM tool_calls WHERE is_mutation = 1 ORDER BY id DESC LIMIT 1)
 ORDER BY tc.id;
 
--- Active constraints on a file
-SELECT sc.chunk_type, sc.content
+-- Topical signposts pointing at a file
+SELECT sc.topic_label, sc.content
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-WHERE sc.chunk_type = 'constraint'
-  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH');
+WHERE sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH');
 
 -- Mutations to a file
 SELECT tcm.mutation_type, tcm.old_string, tcm.new_string, tc.started_at
@@ -130,14 +128,25 @@ own daemon instance.
 ## Library API
 
 ```typescript
-import { Gad } from 'gad';
+import { Gad, MockEmbedder } from 'gad';
 
 const gad = Gad.init('/path/to/repo');
 const version = gad.snapshotFile('src/main.ts');
 const history = gad.getFileHistory('src/main.ts');
-const chunk = gad.createChunk({ content: 'Must use parameterized queries', chunkType: 'constraint' });
+
+// Topical signposts: short summaries pointing at evidence. No taxonomy.
+const chunk = gad.createChunk({
+  content: 'Parameterized query pattern across the database layer',
+  topicLabel: 'sql-safety',
+});
 gad.relateChunk(chunk.contentHash, 'blob', version.contentHash);
-const activeConstraints = gad.getActiveChunks({ chunkTypes: ['constraint'] });
+
+// Similarity hops (embedder is pluggable — see src/semantic/embeddings.ts)
+const embedder = new MockEmbedder(16); // or createDefaultEmbedder() for SFR-400M
+await gad.embedAndStoreChunk(embedder, chunk.contentHash, chunk.content);
+const similar = await gad.findSimilarChunks(embedder, 'how do we prevent SQL injection', 5);
+
+const allSignposts = gad.listChunks();
 const graph = gad.walkDependencies(chunk.contentHash, { maxDepth: 3 });
 gad.close();
 ```

@@ -313,20 +313,27 @@ CREATE INDEX idx_parsed_path ON parsed_structures(file_path);
 CREATE INDEX idx_parsed_parent ON parsed_structures(parent_node_id);
 ```
 
-### 4.11 Semantic Chunks
+### 4.11 Semantic Chunks (topical signposts)
 
-The knowledge graph. Each chunk is a piece of text (a goal, constraint, fact, decision, risk, question, etc.). **The content hash is the logical identity** — two chunks with identical text are the same chunk. The canonical `semantic_chunks` row stores the stable content identity; per-session provenance is recorded separately in `semantic_chunk_mentions`.
+Topical signposts are short summaries pointing at evidence (files, code
+regions, conversation turns). They are **not normative claims** — no
+taxonomy of goal/constraint/fact/decision/risk. Each signpost is a
+content-addressed piece of text with an optional short topic label for
+listing UIs. **The content hash is the logical identity** — two signposts
+with identical text are the same signpost. The canonical `semantic_chunks`
+row stores the stable content identity; per-session provenance is recorded
+separately in `semantic_chunk_mentions`.
+
+Whether a signpost is "load-bearing" for a given review is a judgment an
+agent makes at traversal time, not a property recorded in the schema.
 
 ```sql
 CREATE TABLE semantic_chunks (
   content_hash TEXT PRIMARY KEY,    -- SHA-256 of content; this IS the identity
-  content TEXT NOT NULL,
-  chunk_type TEXT,                  -- 'goal', 'constraint', 'fact', 'decision', 'risk',
-                                   -- 'question', 'assumption', 'conflict_resolution', etc.
+  content TEXT NOT NULL,            -- the topical summary, as written
+  topic_label TEXT,                 -- optional short label for listing UIs
   first_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-
-CREATE INDEX idx_chunks_type ON semantic_chunks(chunk_type);
 ```
 
 ### 4.12 Semantic Chunk Mentions
@@ -348,20 +355,41 @@ CREATE INDEX idx_chunk_mentions_hash ON semantic_chunk_mentions(chunk_hash);
 CREATE INDEX idx_chunk_mentions_session ON semantic_chunk_mentions(source_session_id);
 ```
 
-### 4.13 Semantic Supersedence
+### 4.13 Embeddings (similarity-search hop primitive)
 
-Tracks when one chunk's understanding replaces another's. Separated into its own table to support fan-out: a single chunk can be superseded by multiple successors (e.g., two agents independently refine the same goal).
+Embeddings power the "no-extraction fallback" hop: given a query string,
+find topically similar signposts or conversation turns via cosine
+similarity over stored float32 vectors. Embedder is pluggable (see
+`src/semantic/embeddings.ts`); the default is
+`Salesforce/SFR-Embedding-Code-400M_R` via `@huggingface/transformers`.
+
+Two parallel tables — one for signposts, one for turns — so the walking
+agent can hop into either domain without an extra join. The `model` column
+lets multiple embedders coexist in the same DB without collision; the
+`dim` column lets queries reject mismatched vectors fast.
 
 ```sql
-CREATE TABLE semantic_supersedence (
-  old_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
-  new_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
+CREATE TABLE chunk_embeddings (
+  chunk_hash TEXT NOT NULL REFERENCES semantic_chunks(content_hash),
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,             -- packed float32 little-endian
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  PRIMARY KEY (old_hash, new_hash)
+  PRIMARY KEY (chunk_hash, model)
 );
 
-CREATE INDEX idx_supersedence_old ON semantic_supersedence(old_hash);
-CREATE INDEX idx_supersedence_new ON semantic_supersedence(new_hash);
+CREATE INDEX idx_chunk_embeddings_model ON chunk_embeddings(model);
+
+CREATE TABLE turn_embeddings (
+  turn_id INTEGER NOT NULL REFERENCES conversation_turns(id),
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (turn_id, model)
+);
+
+CREATE INDEX idx_turn_embeddings_model ON turn_embeddings(model);
 ```
 
 ### 4.14 Semantic Relations
@@ -621,56 +649,57 @@ gad.getSupportedLanguages(): string[];
 
 ### 5.8 Semantic Graph
 
-All semantic graph operations use **content hashes** as identifiers. `createChunk` returns the canonical chunk. Relations reference content identity hashes by default, and callers use follow-up queries to expand from an identity to occurrences, renamed paths, later versions, and related artifacts.
+All semantic graph operations use **content hashes** as identifiers.
+`createChunk` returns the canonical topical signpost. Relations reference
+content identity hashes by default, and callers use follow-up queries to
+expand from an identity to occurrences, renamed paths, later versions, and
+related artifacts. There is no taxonomy (no `chunkType`) and no
+supersedence — those were removed in favor of traversal-time judgment
+by the walking agent.
 
 ```typescript
-// Create a semantic chunk (upsert by content identity) and record one provenance mention
+// Create a topical signpost (upsert by content identity) and record one mention
 gad.createChunk(params: {
-  content: string;
-  chunkType?: string;              // 'goal', 'constraint', 'fact', etc.
+  content: string;                  // the topical summary
+  topicLabel?: string;              // optional short label for listing UIs
   attribution?: 'agent' | 'user' | 'system';
   sourceSessionId?: string;
   sourceTurnId?: number;
   relations?: Array<{
     targetType: string;
-    targetHash: string;            // content hash for content-addressed targets; id for others
+    targetHash: string;             // content hash for content-addressed targets; id for others
   }>;
 }): SemanticChunk;
 
-// Get all provenance mentions for a chunk
+// Get all provenance mentions for a signpost
 gad.getChunkMentions(chunkHash: string): SemanticChunkMention[];
 
-// Supersede a chunk (by content hash). Supports fan-out: a chunk can have multiple successors.
-gad.supersedeChunk(oldHash: string, newHash: string): void;
-
-// Add a relation from a chunk to a target
+// Add a relation from a signpost to a target
 gad.relateChunk(chunkHash: string, targetType: string, targetHash: string): void;
 
-// Get all chunks related to a target (by content identity hash)
-gad.getChunksFor(targetType: string, targetHash: string, opts?: {
-  chunkTypes?: string[];
-  includeSuperseded?: boolean;     // default: false
-}): SemanticChunk[];
+// Get all signposts related to a target (by content identity hash)
+gad.getChunksFor(targetType: string, targetHash: string): SemanticChunk[];
 
-// Get the active (non-superseded) chunks — a chunk is active if it has no entries
-// in semantic_supersedence as old_hash
-gad.getActiveChunks(opts?: {
-  chunkTypes?: string[];
-  attribution?: string;            // filters by provenance mentions
+// List all signposts (no "active" qualifier — supersedence is gone)
+gad.listChunks(opts?: {
+  attribution?: string;             // filters by provenance mentions
   since?: string;
 }): SemanticChunk[];
 
-// Get the supersedence chain for a chunk (follows both directions;
-// supports fan-out where one chunk has multiple successors)
-gad.getChunkChain(chunkHash: string): SemanticChunk[];
-
-// Walk semantic dependencies: from a chunk, traverse its relations,
-// find related chunks, and continue recursively
+// Walk semantic dependencies: from a signpost, traverse its relations,
+// find related signposts via shared targets, and continue recursively
 gad.walkDependencies(startHash: string, opts?: {
-  maxDepth?: number;               // default: 5
-  targetTypes?: string[];          // filter which relation types to follow
-  includeSuperseded?: boolean;
+  maxDepth?: number;                // default: 5
+  targetTypes?: string[];           // filter which relation types to follow
 }): DependencyGraph;
+
+// Embeddings — similarity-search hop primitive. The Embedder is pluggable
+// (see src/semantic/embeddings.ts for alternatives); default is
+// Salesforce/SFR-Embedding-Code-400M_R via @huggingface/transformers.
+gad.embedAndStoreChunk(embedder: Embedder, chunkHash: string, content: string): Promise<void>;
+gad.embedAndStoreTurn(embedder: Embedder, turnId: number, content: string): Promise<void>;
+gad.findSimilarChunks(embedder: Embedder, query: string, k: number): Promise<Array<{ chunkHash: string; score: number }>>;
+gad.findSimilarTurns(embedder: Embedder, query: string, k: number): Promise<Array<{ turnId: number; score: number }>>;
 
 interface DependencyGraph {
   nodes: Map<string, SemanticChunk | Plan | FileVersion | ParsedStructure>;
@@ -886,34 +915,39 @@ The semantic graph is intentionally simple. A `semantic_chunk` is a piece of tex
 
 This means:
 - The relation type is not enumerated in the schema — it's in the prose
-- An LLM or human reads the chunk to understand the relation
+- An LLM or human reads the signpost to understand what's being pointed at
 - Relations default to content identity, not a single occurrence row
 - Follow-up queries expand an identity to occurrences, paths, renamed files, later versions, and neighboring structures
-- The graph is queryable: "give me all chunks related to function X" returns text you can read and use to drive agentic exploration
-- Supersedence tracks when understanding evolves
+- The graph is queryable: "give me all signposts related to function X" returns text you can read and use to drive agentic exploration
 
-### Supersedence
+### Contradictions and theory update (traversal-time, not stored)
 
-When a new chunk replaces an old understanding:
-1. Create the new chunk
-2. Call `supersedeChunk(oldHash, newHash)` — inserts into `semantic_supersedence`
-3. Default queries exclude chunks that appear as `old_hash` in the supersedence table
-4. The full chain is always recoverable (forward and backward)
+Under the current model, **contradiction detection and theory update are
+traversal-time judgments an agent makes by walking the graph**, not stored
+structures. There is no `semantic_supersedence` table and no
+`findPotentialContradictions()` query — those were deliberately removed.
 
-Supersedence supports **fan-out**: a single chunk can be superseded by multiple successors (e.g., two agents independently refine the same goal). This is modeled as separate rows in `semantic_supersedence` rather than a single `superseded_by` field.
-
-Supersedence is always explicit — the caller declares which chunk replaces which. There is no auto-detection (same path, same topic, etc.).
+When a walking agent (e.g., one using the `gad-review` skill) believes two
+signposts contradict each other, or that a newer user turn supersedes an
+earlier one, that conclusion lives in the agent's report, not in the
+schema. This keeps gad's data layer agnostic about what's "current" or
+"correct" and avoids materializing verdicts that depend on the reviewer's
+question.
 
 ### Background Extraction Pattern
 
-Background agents use gad's API to:
+Background agents use gad's API to produce topical signposts:
 1. Query recent sessions, turns, edits, plans
-2. Generate semantic chunks (goals, constraints, facts) from that data
-3. Write chunks back via `createChunk()` with proper relations
-4. Detect potential contradictions via `findPotentialContradictions()` — pairs sharing the most targets surface first
-5. Record conflict resolutions as new chunks that supersede the conflicting ones
+2. Read project files and conversation turns
+3. Emit TOPIC + EVIDENCE pairs describing what each region is *about*
+4. Write signposts back via `createChunk()` with proper relations to the
+   cited evidence (files, parsed structures, turns)
+5. Optionally embed signposts and turns so walking agents can find them
+   via similarity search (`findSimilarChunks`, `findSimilarTurns`)
 
-This is not built into gad — gad provides the storage and query API. The extraction logic lives in the consuming agents.
+This is not built into gad — gad provides the storage and query API. The
+extraction logic lives in the consuming agent prompt (see `src/bootstrap.ts`
+for the reference extractor).
 
 ---
 
@@ -1001,41 +1035,31 @@ WHERE (a.file_path != b.file_path OR a.node_name != b.node_name)
   AND a.file_content_hash != b.file_content_hash;
 ```
 
-### "What goals relate to this file?"
+### "What topical signposts relate to this file?"
 
 ```sql
 SELECT sc.*
 FROM semantic_chunks sc
 JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-LEFT JOIN semantic_supersedence ss ON sc.content_hash = ss.old_hash
 WHERE sr.target_type = 'blob'
-  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = ?)
-  AND ss.old_hash IS NULL           -- not superseded
-  AND sc.chunk_type = 'goal';
+  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = ?);
 ```
 
-### "Show me potential contradictions" (sorted by target overlap)
+### "What turns are topically similar to this query?" (similarity hop)
 
-```sql
--- Find active chunk pairs sharing targets, ranked by how many targets they share.
--- Pairs with more shared targets are more likely to actually conflict.
-SELECT a.content_hash AS hash_a, a.content AS content_a, a.chunk_type AS type_a,
-       b.content_hash AS hash_b, b.content AS content_b, b.chunk_type AS type_b,
-       COUNT(*) AS overlap_count,
-       GROUP_CONCAT(sr_a.target_type || ':' || sr_a.target_hash) AS shared_targets
-FROM semantic_chunks a
-JOIN semantic_relations sr_a ON a.content_hash = sr_a.chunk_hash
-JOIN semantic_relations sr_b ON sr_a.target_type = sr_b.target_type
-                            AND sr_a.target_hash = sr_b.target_hash
-JOIN semantic_chunks b ON sr_b.chunk_hash = b.content_hash
-LEFT JOIN semantic_supersedence ss_a ON a.content_hash = ss_a.old_hash
-LEFT JOIN semantic_supersedence ss_b ON b.content_hash = ss_b.old_hash
-WHERE a.content_hash < b.content_hash
-  AND ss_a.old_hash IS NULL         -- a not superseded
-  AND ss_b.old_hash IS NULL         -- b not superseded
-GROUP BY a.content_hash, b.content_hash
-ORDER BY overlap_count DESC;
+Cosine similarity over stored float32 vectors is not expressible in plain
+SQL. Use the library API:
+
+```typescript
+const similar = await gad.findSimilarTurns(
+  embedder,
+  'where did we decide on SQL parameterization',
+  5,
+);
 ```
+
+The underlying raw SQL just lists the embeddings for your model; the
+cosine computation happens in JS. See `src/semantic/embeddings.ts`.
 
 ---
 
@@ -1131,9 +1155,9 @@ interface ParsedStructure {
 }
 
 interface SemanticChunk {
-  contentHash: string;             // primary identity
-  content: string;
-  chunkType: string | null;
+  contentHash: string;             // primary identity (SHA-256 of content)
+  content: string;                 // the topical summary
+  topicLabel: string | null;       // optional short label for listing UIs
   firstSeenAt: string;
 }
 
@@ -1146,9 +1170,19 @@ interface SemanticChunkMention {
   createdAt: string;
 }
 
-interface SemanticSupersedence {
-  oldHash: string;
-  newHash: string;
+interface ChunkEmbedding {
+  chunkHash: string;
+  model: string;                   // e.g. 'Salesforce/SFR-Embedding-Code-400M_R'
+  dim: number;
+  vector: Buffer;                  // packed float32 little-endian
+  createdAt: string;
+}
+
+interface TurnEmbedding {
+  turnId: number;
+  model: string;
+  dim: number;
+  vector: Buffer;
   createdAt: string;
 }
 

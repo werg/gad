@@ -12,10 +12,8 @@ import {
   getFunctionHistory,
   detectMoves,
   getRelatedChunks,
-  findPotentialContradictions,
   getSessionTimeline,
   getFileTimeline,
-  getSupersedenceHistory,
 } from '../../src/queries.js';
 
 function hash(content: string): string {
@@ -209,15 +207,15 @@ function insertSemanticChunk(
   db: Database,
   opts: {
     content: string;
-    chunkType?: string;
+    topicLabel?: string;
     firstSeenAt?: string;
   },
 ): string {
   const h = hash(opts.content);
   db.execute(
-    `INSERT OR IGNORE INTO semantic_chunks (content_hash, content, chunk_type, first_seen_at)
+    `INSERT OR IGNORE INTO semantic_chunks (content_hash, content, topic_label, first_seen_at)
      VALUES (?, ?, ?, ?)`,
-    [h, opts.content, opts.chunkType ?? null, opts.firstSeenAt ?? '2025-01-01T00:00:00'],
+    [h, opts.content, opts.topicLabel ?? null, opts.firstSeenAt ?? '2025-01-01T00:00:00'],
   );
   return h;
 }
@@ -232,13 +230,6 @@ function insertSemanticRelation(
     `INSERT INTO semantic_relations (chunk_hash, target_type, target_hash, created_at)
      VALUES (?, ?, ?, datetime('now'))`,
     [chunkHash, targetType, targetHash],
-  );
-}
-
-function insertSupersedence(db: Database, oldHash: string, newHash: string): void {
-  db.execute(
-    `INSERT INTO semantic_supersedence (old_hash, new_hash, created_at) VALUES (?, ?, datetime('now'))`,
-    [oldHash, newHash],
   );
 }
 
@@ -618,111 +609,21 @@ describe('Query helpers', () => {
       expect(chunks[0].content).toBe('note about target');
     });
 
-    it('excludes superseded chunks by default', () => {
-      insertSession(db, 'sess1');
-      const blobHash = insertBlob(db, 'file');
-      insertFileVersion(db, { path: 'f.ts', contentHash: blobHash, gitBranch: 'main' });
-
-      const oldChunkHash = insertSemanticChunk(db, { content: 'old note' });
-      const newChunkHash = insertSemanticChunk(db, { content: 'new note' });
-
-      insertSemanticRelation(db, oldChunkHash, 'blob', blobHash);
-      insertSemanticRelation(db, newChunkHash, 'blob', blobHash);
-      insertSupersedence(db, oldChunkHash, newChunkHash);
-
-      const chunks = getRelatedChunks(db, 'f.ts');
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0].content).toBe('new note');
-
-      // With includeSuperseded
-      const allChunks = getRelatedChunks(db, 'f.ts', { includeSuperseded: true });
-      expect(allChunks).toHaveLength(2);
-    });
-
-    it('filters by chunkTypes', () => {
+    it('returns chunks regardless of topic_label', () => {
       insertSession(db, 'sess1');
       const blobHash = insertBlob(db, 'f content');
       insertFileVersion(db, { path: 'g.ts', contentHash: blobHash, gitBranch: 'main' });
 
-      const noteHash = insertSemanticChunk(db, { content: 'a note', chunkType: 'note' });
-      const decisionHash = insertSemanticChunk(db, { content: 'a decision', chunkType: 'decision' });
+      const aHash = insertSemanticChunk(db, { content: 'a note', topicLabel: 'topic-a' });
+      const bHash = insertSemanticChunk(db, { content: 'b note', topicLabel: 'topic-b' });
 
-      insertSemanticRelation(db, noteHash, 'blob', blobHash);
-      insertSemanticRelation(db, decisionHash, 'blob', blobHash);
+      insertSemanticRelation(db, aHash, 'blob', blobHash);
+      insertSemanticRelation(db, bHash, 'blob', blobHash);
 
-      const notes = getRelatedChunks(db, 'g.ts', { chunkTypes: ['note'] });
-      expect(notes).toHaveLength(1);
-      expect(notes[0].chunkType).toBe('note');
-    });
-  });
-
-  // ── findPotentialContradictions ─────────────────────────────────
-
-  describe('findPotentialContradictions', () => {
-    it('finds chunk pairs sharing targets', () => {
-      const blobHash = insertBlob(db, 'shared target');
-
-      const chunkA = insertSemanticChunk(db, { content: 'chunk alpha' });
-      const chunkB = insertSemanticChunk(db, { content: 'chunk beta' });
-
-      insertSemanticRelation(db, chunkA, 'blob', blobHash);
-      insertSemanticRelation(db, chunkB, 'blob', blobHash);
-
-      const contradictions = findPotentialContradictions(db);
-      expect(contradictions).toHaveLength(1);
-      expect(contradictions[0].overlapCount).toBe(1);
-      expect(contradictions[0].sharedTargets).toHaveLength(1);
-      expect(contradictions[0].sharedTargets[0].targetHash).toBe(blobHash);
-
-      // Check that both chunks are present (order may vary by hash sort)
-      const hashes = [contradictions[0].chunkA.contentHash, contradictions[0].chunkB.contentHash];
-      expect(hashes).toContain(chunkA);
-      expect(hashes).toContain(chunkB);
-    });
-
-    it('respects minOverlap', () => {
-      const blob1 = insertBlob(db, 'target1');
-      const blob2 = insertBlob(db, 'target2');
-
-      const chunkA = insertSemanticChunk(db, { content: 'chunk A for overlap' });
-      const chunkB = insertSemanticChunk(db, { content: 'chunk B for overlap' });
-
-      // Share two targets
-      insertSemanticRelation(db, chunkA, 'blob', blob1);
-      insertSemanticRelation(db, chunkB, 'blob', blob1);
-      insertSemanticRelation(db, chunkA, 'blob', blob2);
-      insertSemanticRelation(db, chunkB, 'blob', blob2);
-
-      // minOverlap = 2: should match
-      const results2 = findPotentialContradictions(db, { minOverlap: 2 });
-      expect(results2).toHaveLength(1);
-      expect(results2[0].overlapCount).toBe(2);
-
-      // minOverlap = 3: should not match
-      const results3 = findPotentialContradictions(db, { minOverlap: 3 });
-      expect(results3).toHaveLength(0);
-    });
-
-    it('excludes superseded chunks', () => {
-      const blobHash = insertBlob(db, 'shared');
-      const chunkOld = insertSemanticChunk(db, { content: 'old chunk for contradiction' });
-      const chunkNew = insertSemanticChunk(db, { content: 'new chunk for contradiction' });
-      const chunkOther = insertSemanticChunk(db, { content: 'other chunk for contradiction' });
-
-      insertSemanticRelation(db, chunkOld, 'blob', blobHash);
-      insertSemanticRelation(db, chunkNew, 'blob', blobHash);
-      insertSemanticRelation(db, chunkOther, 'blob', blobHash);
-
-      // Supersede chunkOld
-      insertSupersedence(db, chunkOld, chunkNew);
-
-      const results = findPotentialContradictions(db);
-      // Only chunkNew and chunkOther should form a pair
-      expect(results).toHaveLength(1);
-      const hashes = [results[0].chunkA.contentHash, results[0].chunkB.contentHash];
-      expect(hashes).not.toContain(chunkOld);
-      expect(hashes).toContain(chunkNew);
-      expect(hashes).toContain(chunkOther);
+      const chunks = getRelatedChunks(db, 'g.ts');
+      expect(chunks).toHaveLength(2);
+      const labels = chunks.map((c) => c.topicLabel).sort();
+      expect(labels).toEqual(['topic-a', 'topic-b']);
     });
   });
 
@@ -894,58 +795,4 @@ describe('Query helpers', () => {
     });
   });
 
-  // ── getSupersedenceHistory ──────────────────────────────────────
-
-  describe('getSupersedenceHistory', () => {
-    it('walks chain in both directions', () => {
-      const h1 = insertSemanticChunk(db, { content: 'version 1 of note', firstSeenAt: '2025-01-01T00:01:00' });
-      const h2 = insertSemanticChunk(db, { content: 'version 2 of note', firstSeenAt: '2025-01-01T00:02:00' });
-      const h3 = insertSemanticChunk(db, { content: 'version 3 of note', firstSeenAt: '2025-01-01T00:03:00' });
-
-      insertSupersedence(db, h1, h2);
-      insertSupersedence(db, h2, h3);
-
-      // From the middle
-      const history = getSupersedenceHistory(db, h2);
-
-      expect(history.predecessors).toHaveLength(1);
-      expect(history.predecessors[0].contentHash).toBe(h1);
-
-      expect(history.successors).toHaveLength(1);
-      expect(history.successors[0].contentHash).toBe(h3);
-
-      expect(history.chain).toHaveLength(3);
-      expect(history.chain[0].contentHash).toBe(h1);
-      expect(history.chain[1].contentHash).toBe(h2);
-      expect(history.chain[2].contentHash).toBe(h3);
-    });
-
-    it('returns empty predecessors/successors at chain endpoints', () => {
-      const h1 = insertSemanticChunk(db, { content: 'first in chain', firstSeenAt: '2025-01-01T00:01:00' });
-      const h2 = insertSemanticChunk(db, { content: 'second in chain', firstSeenAt: '2025-01-01T00:02:00' });
-      insertSupersedence(db, h1, h2);
-
-      // At start
-      const fromStart = getSupersedenceHistory(db, h1);
-      expect(fromStart.predecessors).toHaveLength(0);
-      expect(fromStart.successors).toHaveLength(1);
-      expect(fromStart.chain).toHaveLength(2);
-
-      // At end
-      const fromEnd = getSupersedenceHistory(db, h2);
-      expect(fromEnd.predecessors).toHaveLength(1);
-      expect(fromEnd.successors).toHaveLength(0);
-      expect(fromEnd.chain).toHaveLength(2);
-    });
-
-    it('handles standalone chunk with no supersedence', () => {
-      const h = insertSemanticChunk(db, { content: 'standalone' });
-
-      const history = getSupersedenceHistory(db, h);
-      expect(history.predecessors).toHaveLength(0);
-      expect(history.successors).toHaveLength(0);
-      expect(history.chain).toHaveLength(1);
-      expect(history.chain[0].contentHash).toBe(h);
-    });
-  });
 });

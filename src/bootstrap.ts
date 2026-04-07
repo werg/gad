@@ -46,11 +46,7 @@ export async function bootstrapSemanticGraph(
 
   // Run the agent
   const hooks = gad.createAgentHooks();
-  const collectedChunks: Array<{
-    content: string;
-    chunkType: string;
-    relatedFiles: string[];
-  }> = [];
+  const collectedSignposts: ParsedSignpost[] = [];
 
   let fullText = '';
   let sessionId = '';
@@ -83,9 +79,9 @@ export async function bootstrapSemanticGraph(
         }
         if (block.type === 'text' && block.text) {
           fullText += block.text + '\n';
-          // Parse structured output from the agent's text
-          const parsed = parseChunksFromText(block.text);
-          collectedChunks.push(...parsed);
+          // Parse topical signposts from the agent's text
+          const parsed = parseSignpostsFromText(block.text);
+          collectedSignposts.push(...parsed);
         }
       }
     }
@@ -139,31 +135,40 @@ export async function bootstrapSemanticGraph(
     handle.complete(result?.content?.slice(0, 500));
   }
 
-  progress(`Agent finished. Processing ${collectedChunks.length} chunks...`);
+  progress(`Agent finished. Processing ${collectedSignposts.length} signposts...`);
 
-  // Create semantic chunks in gad
+  // Create a topical-signpost chunk for each parsed signpost. The TOPIC line
+  // becomes both content and topic_label. Evidence references are translated
+  // into relations (for files) or mentions (for turns). Unknown references
+  // are silently dropped — they're just navigation hints that didn't match
+  // anything we can link to.
   const createdChunks: SemanticChunk[] = [];
 
-  for (const chunk of collectedChunks) {
+  for (const signpost of collectedSignposts) {
     const created = gad.createChunk({
-      content: chunk.content,
-      chunkType: chunk.chunkType,
+      content: signpost.topic,
+      topicLabel: signpost.topic,
       attribution: 'agent',
       sourceSessionId: gadSessionId,
     });
 
-    // Relate to file content hashes
-    for (const filePath of chunk.relatedFiles) {
-      const tracked = gad.getTrackedFile(filePath);
-      if (tracked?.currentHash) {
-        gad.relateChunk(created.contentHash, 'blob', tracked.currentHash);
+    for (const ref of signpost.evidence) {
+      const classified = classifyEvidence(ref);
+      if (classified.kind === 'file') {
+        const tracked = gad.getTrackedFile(classified.path);
+        if (tracked?.currentHash) {
+          gad.relateChunk(created.contentHash, 'blob', tracked.currentHash);
+        }
       }
+      // turn / unknown evidence is ignored at the relation layer —
+      // turns would need their own mention row with a session id, which
+      // the bootstrap agent doesn't have in scope for project-level signposts.
     }
 
     createdChunks.push(created);
   }
 
-  progress(`Created ${createdChunks.length} semantic chunks.`);
+  progress(`Created ${createdChunks.length} topical signposts.`);
 
   // Parse config from first pass, or run a second focused pass for config
   let config = parseConfigFromText(fullText);
@@ -201,14 +206,15 @@ async function runConfigExtraction(
   model: string,
   firstPassOutput: string,
 ): Promise<{ config: Record<string, any> | null; cost: number }> {
-  // Summarize what was found in the first pass
+  // Summarize what was found in the first pass. Pull the TOPIC lines out of
+  // the agent's first-pass output (the signposts) and pass them as context.
   const chunkSummary = firstPassOutput
     .split('\n')
-    .filter(l => l.match(/^\[(GOAL|CONSTRAINT|FACT|DECISION|RISK)\]/))
-    .slice(0, 15)
+    .filter((l) => /^TOPIC:/i.test(l.trim()))
+    .slice(0, 20)
     .join('\n');
 
-  const prompt = `You already analyzed this project and found these facts:
+  const prompt = `You already analyzed this project and produced these topical signposts:
 ${chunkSummary}
 
 Now use Glob and Read to check CI config, linter config, test config, and any build files. Then output a JSON configuration for this specific project inside a code fence.
@@ -268,7 +274,14 @@ Output ONLY the JSON code fence after reading the files. Be specific — referen
 }
 
 function buildBootstrapPrompt(additionalFiles?: string[]): string {
-  return `You are analyzing a software project to extract its key goals, constraints, architectural decisions, and facts.
+  return `You are analyzing a software project to produce **topical signposts** —
+short summaries of what the project is *about*, with explicit citations to the
+evidence (files, code regions, conversation turns) that support each topic.
+
+You are NOT producing normative claims like "this code must do X" or "this is
+the correct approach". You are producing a navigable index over the project so
+that an agent walking the graph later can quickly find the evidence for a
+given topic. Think table-of-contents, not requirements doc.
 
 Your task:
 1. Use Glob to discover the project structure
@@ -279,77 +292,136 @@ Your task:
    - Test config (vitest.config, jest.config, pytest.ini, etc.)
    - CLAUDE.md if it exists
    - Any docs/ADR/architecture documents
-3. Read 2-3 key source files to understand the code architecture
+3. Read whichever source files you need to understand the architecture
 ${additionalFiles?.length ? `4. Also read: ${additionalFiles.join(', ')}` : ''}
 
-After reading, output knowledge chunks using EXACTLY this format (one per line):
+After reading, emit signposts using EXACTLY this format. Each signpost is two
+lines: a TOPIC line followed by an EVIDENCE line. Signposts are separated by
+blank lines.
 
-[GOAL] description
-FILES: file1, file2
+TOPIC: <one-sentence description of what this region of the project is about>
+EVIDENCE: <comma-separated list of files / regions / turn references>
 
-[CONSTRAINT] description
-FILES: file1, file2
+Examples:
 
-[FACT] description
-FILES: file1
+TOPIC: SQL parameterization across the database layer
+EVIDENCE: src/db/queries.ts, src/db/database.ts:40-90
 
-[DECISION] description and rationale
-FILES: file1
+TOPIC: Custom test runner with parallel projects
+EVIDENCE: vitest.config.ts, vitest.workspace.ts, test/helpers/test-gad.ts
 
-[RISK] description
-FILES: file1
+TOPIC: ONNX model loading via dynamic import for optional peer dep
+EVIDENCE: src/semantic/embeddings.ts:160-200
 
-Types: GOAL, CONSTRAINT, FACT, DECISION, RISK, ASSUMPTION
+Evidence formats:
+  - file path:           src/foo.ts
+  - file with range:     src/foo.ts:12-45
+  - turn reference:      turn:42                    (turn id, in scope of session)
 
-Produce 10-20 chunks. Be specific — reference actual code, configs, and patterns you read. Each chunk on its own line, FILES on the next line.`;
+**Do not use any other format.** No markdown headings, no bullet lists, no
+numbered lists, no [TAG] prefixes. Just TOPIC / EVIDENCE pairs.
+
+**Do not aim for any particular number of signposts.** If the project has 5
+real topics, produce 5. If it has 50, produce 50. Don't pad. Don't omit.
+
+Be specific. Cite actual file paths and (where useful) line ranges. A signpost
+that says "TOPIC: code quality" with no specific evidence is useless; one that
+says "TOPIC: parameterized SQL on the user query path" with two file:range
+citations is valuable.`;
 }
 
-/** Exported for testing */
-export function parseChunksFromText(text: string): Array<{
-  content: string;
-  chunkType: string;
-  relatedFiles: string[];
-}> {
-  const chunks: Array<{ content: string; chunkType: string; relatedFiles: string[] }> = [];
-  const lines = text.split('\n');
+export interface ParsedSignpost {
+  /** The TOPIC line content (one-sentence summary). Stored as both the chunk's
+   * `content` and `topic_label` by the bootstrap orchestrator. */
+  topic: string;
+  /** Raw evidence references from the EVIDENCE line. Each entry is one of:
+   *  - bare file path:      "src/foo.ts"
+   *  - file with range:     "src/foo.ts:12-45"
+   *  - turn reference:      "turn:42"
+   * The orchestrator interprets these into relations and mentions. */
+  evidence: string[];
+}
 
-  const tagMap: Record<string, string> = {
-    'GOAL': 'goal',
-    'CONSTRAINT': 'constraint',
-    'FACT': 'fact',
-    'DECISION': 'decision',
-    'RISK': 'risk',
-    'ASSUMPTION': 'assumption',
-    'QUESTION': 'question',
-  };
+/**
+ * Parse signposts from agent output. Format: TOPIC + EVIDENCE pairs separated
+ * by blank lines. Lines that don't match are silently ignored — agents
+ * sometimes include preamble or commentary. Exported for testing.
+ */
+export function parseSignpostsFromText(text: string): ParsedSignpost[] {
+  const signposts: ParsedSignpost[] = [];
+  const lines = text.split('\n');
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
+    const topicMatch = line.match(/^TOPIC:\s*(.+)$/i);
+    if (!topicMatch) continue;
 
-    // Match [TAG] content
-    const match = line.match(/^\[([A-Z]+)\]\s*(.+)/);
-    if (match) {
-      const tag = match[1];
-      const content = match[2].trim();
-      const chunkType = tagMap[tag];
-      if (!chunkType) continue;
+    const topic = topicMatch[1].trim();
+    if (!topic) continue;
 
-      // Look for FILES: on next line
-      let relatedFiles: string[] = [];
-      if (i + 1 < lines.length) {
-        const nextLine = lines[i + 1].trim();
-        const filesMatch = nextLine.match(/^FILES?:\s*(.+)/i);
-        if (filesMatch) {
-          relatedFiles = filesMatch[1].split(',').map(f => f.trim()).filter(Boolean);
-          i++; // skip the FILES line
-        }
+    // Look for EVIDENCE on the next non-empty line. Skip blank lines so the
+    // agent has some flexibility, but only one non-blank line is consulted.
+    let evidence: string[] = [];
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === '') j++;
+    if (j < lines.length) {
+      const evidenceMatch = lines[j].trim().match(/^EVIDENCE:\s*(.+)$/i);
+      if (evidenceMatch) {
+        evidence = evidenceMatch[1]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        i = j; // advance past the EVIDENCE line
       }
-
-      chunks.push({ content, chunkType, relatedFiles });
     }
+
+    signposts.push({ topic, evidence });
   }
 
-  return chunks;
+  return signposts;
+}
+
+/** Classify an evidence reference. */
+export function classifyEvidence(
+  ref: string,
+):
+  | { kind: 'file'; path: string; startLine?: number; endLine?: number }
+  | { kind: 'turn'; turnId: number }
+  | { kind: 'unknown'; raw: string } {
+  const trimmed = ref.trim();
+  if (!trimmed) return { kind: 'unknown', raw: ref };
+
+  // turn:42
+  const turnMatch = trimmed.match(/^turn:(\d+)$/i);
+  if (turnMatch) {
+    return { kind: 'turn', turnId: Number.parseInt(turnMatch[1], 10) };
+  }
+
+  // src/foo.ts:12-45 or src/foo.ts:12 or src/foo.ts
+  const fileWithRange = trimmed.match(/^(.+?):(\d+)-(\d+)$/);
+  if (fileWithRange) {
+    return {
+      kind: 'file',
+      path: fileWithRange[1],
+      startLine: Number.parseInt(fileWithRange[2], 10),
+      endLine: Number.parseInt(fileWithRange[3], 10),
+    };
+  }
+  const fileWithLine = trimmed.match(/^(.+?):(\d+)$/);
+  if (fileWithLine) {
+    return {
+      kind: 'file',
+      path: fileWithLine[1],
+      startLine: Number.parseInt(fileWithLine[2], 10),
+    };
+  }
+
+  // Anything else: treat as a bare file path. Reject obvious non-paths
+  // (those containing spaces with no slash) as unknown.
+  if (/\s/.test(trimmed) && !trimmed.includes('/') && !trimmed.includes('\\')) {
+    return { kind: 'unknown', raw: ref };
+  }
+  return { kind: 'file', path: trimmed };
 }
 
 /** Parse a JSON config block from agent output. Tries multiple formats. Exported for testing. */
@@ -381,27 +453,39 @@ export function parseConfigFromText(text: string): Record<string, any> | null {
   return null;
 }
 
-/** Apply the bootstrap config to the project: update CLAUDE.md and gad config. */
+/** Apply the bootstrap config to the project: append project-specific
+ * CLAUDE.md instructions and update gad config. Additive — never touches
+ * the main `## gad -- File Modification Tracking` section, which is owned
+ * by `setup.ts`. */
 export function applyBootstrapConfig(
   gad: Gad,
   config: Record<string, any>,
   projectPath: string,
 ): void {
-  // 1. Update .claude/CLAUDE.md with project-specific instructions
+  // 1. Append/update the project-specific CLAUDE.md section. Idempotent:
+  //    repeated runs with the same config produce byte-identical output.
   const claudeDir = join(projectPath, '.claude');
   const claudeMdPath = join(claudeDir, 'CLAUDE.md');
 
-  let content = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf-8') : '';
+  const existing = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf-8') : '';
+  const projectSection = buildProjectSpecificClaudeMd(config).trimEnd();
 
-  // Remove any existing gad section (between ## gad markers)
-  content = content.replace(/## gad -- File Modification Tracking[\s\S]*?(?=\n## |\n*$)/, '').trim();
+  // Match the heading and consume up to the next `## ` heading or EOF.
+  const projectSectionRegex = /## gad -- Project-specific instructions[\s\S]*?(?=\n## |$)/;
 
-  // Build project-specific section
-  const gadSection = buildProjectSpecificClaudeMd(config);
-  content = content ? `${content}\n\n${gadSection}` : gadSection;
+  let newContent: string;
+  if (projectSectionRegex.test(existing)) {
+    newContent = existing.replace(projectSectionRegex, projectSection).trimEnd();
+  } else if (existing.trim()) {
+    newContent = `${existing.trimEnd()}\n\n${projectSection}`;
+  } else {
+    newContent = projectSection;
+  }
 
-  mkdirSync(claudeDir, { recursive: true });
-  writeFileSync(claudeMdPath, content);
+  if (newContent !== existing) {
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(claudeMdPath, newContent);
+  }
 
   // 2. Update gad config with discovered ignore patterns
   if (config.ignorePatterns) {
@@ -421,12 +505,17 @@ export function applyBootstrapConfig(
   }
 }
 
-/** Build the project-specific gad section for CLAUDE.md. Exported for testing. */
+/** Build the project-specific gad section for CLAUDE.md. Additive — only
+ * contains the bits the bootstrap agent discovered (preEditChecks,
+ * claudeInstructions, reviewCriteria). The main gad-tracking section is
+ * owned by `setup.ts:getGadClaudeMdSection()` and never touched here.
+ * Exported for testing. */
 export function buildProjectSpecificClaudeMd(config: Record<string, any>): string {
-  let md = `## gad -- File Modification Tracking
+  let md = `## gad -- Project-specific instructions
 
-This project uses gad to track all agentic file modifications in \`.gad/gad.db\` (SQLite).
-All tool calls, reads, mutations, sessions, and semantic context are recorded automatically.
+Auto-generated by \`gad bootstrap\`. The main \`## gad -- File Modification
+Tracking\` section above (or in another loaded CLAUDE.md) covers the tracking
+model and walking primitives.
 `;
 
   // Project-specific pre-edit checks
@@ -453,96 +542,6 @@ All tool calls, reads, mutations, sessions, and semantic context are recorded au
       md += `- ${criterion}\n`;
     }
   }
-
-  // Planning guidance
-  md += `
-### When planning changes
-
-Before implementing non-trivial changes, check gad for constraints and context.
-At minimum, run this for each file you intend to modify:
-
-\`\`\`bash
-# Active constraints on this file (MUST be respected)
-sqlite3 -header -column .gad/gad.db "
-SELECT sc.chunk_type, sc.content
-FROM semantic_chunks sc
-JOIN semantic_relations sr ON sc.content_hash = sr.chunk_hash
-WHERE sc.chunk_type = 'constraint'
-  AND sc.content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-  AND sr.target_hash IN (SELECT content_hash FROM file_versions WHERE path = 'PATH');"
-\`\`\`
-
-If any constraints exist, verify your planned changes respect them.
-
-For comprehensive planning, use \`/plan-review file1.ts file2.ts\` (if the
-gad plugin is installed) or follow the iterative expansion method: check
-mutation history → check reads/assumptions → check semantic chunks → check
-coupled files.
-
-### When reviewing changes
-
-After a group of changes, verify they are correct and complete:
-
-\`\`\`bash
-# What was changed in the most recent session?
-sqlite3 -header -column .gad/gad.db "
-SELECT tcm.file_path, tcm.mutation_type, tc.tool_name, tc.started_at
-FROM tool_call_mutations tcm
-JOIN tool_calls tc ON tcm.tool_call_id = tc.id
-WHERE tc.session_id = (SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1)
-ORDER BY tc.id;"
-
-# Were there blind edits (mutations with no prior reads)?
-sqlite3 -header -column .gad/gad.db "
-SELECT tc.id, tcm.file_path, tcm.mutation_type,
-  (SELECT COUNT(*) FROM tool_call_reads tcr
-   JOIN tool_calls tr ON tcr.tool_call_id = tr.id
-   WHERE tr.session_id = tc.session_id AND tr.id < tc.id) AS reads_before
-FROM tool_calls tc
-JOIN tool_call_mutations tcm ON tc.id = tcm.tool_call_id
-WHERE tc.session_id = (SELECT id FROM sessions ORDER BY started_at DESC LIMIT 1);"
-\`\`\`
-
-For comprehensive review, use \`/gad-review\` (if the gad plugin is installed).
-
-### Quick reference
-
-\`\`\`bash
-# Tracked files
-sqlite3 .gad/gad.db "SELECT path, current_hash FROM tracked_files ORDER BY path;"
-
-# Recent sessions
-sqlite3 .gad/gad.db "SELECT id, source, started_at FROM sessions ORDER BY started_at DESC LIMIT 5;"
-
-# Mutations to a file
-sqlite3 -header -column .gad/gad.db "
-SELECT tcm.mutation_type, tcm.old_string, tcm.new_string, tc.started_at
-FROM tool_call_mutations tcm
-JOIN tool_calls tc ON tcm.tool_call_id = tc.id
-WHERE tcm.file_path = 'PATH' ORDER BY tc.started_at DESC LIMIT 5;"
-
-# Active semantic chunks (goals, constraints, facts, decisions)
-sqlite3 .gad/gad.db "SELECT chunk_type, content FROM semantic_chunks
-WHERE content_hash NOT IN (SELECT old_hash FROM semantic_supersedence)
-ORDER BY chunk_type;"
-
-# File version history
-sqlite3 .gad/gad.db "SELECT content_hash, git_commit, recorded_at
-FROM file_versions WHERE path = 'PATH' ORDER BY recorded_at DESC LIMIT 10;"
-\`\`\`
-`;
-
-  // Plugin reference
-  md += `
-### Plugin
-
-Install the gad plugin (\`/plugin marketplace add ${getGadRepoRoot()}\` then \`/plugin install gad\`) for:
-- \`/gad-review [session|files]\` -- review changes against constraints and goals
-- \`/plan-review [files|description]\` -- build a constraint map before implementing
-- \`/gad-status\` -- tracking summary
-- \`/gad-history <file>\` -- version history
-- \`/gad-context <file>\` -- what was read before changes
-`;
 
   return md;
 }

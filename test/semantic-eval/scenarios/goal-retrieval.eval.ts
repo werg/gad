@@ -3,7 +3,13 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTestGad, type TestGad } from '../../helpers/test-gad.js';
 
-describe('Goal and Assumption Retrieval', () => {
+/**
+ * Topical signpost retrieval for code files. Under the new model these tests
+ * exercise the "what signposts point at this file?" and "what did the agent
+ * read before mutating this file?" hops — the bread-and-butter traversal
+ * primitives the gad-review skill relies on.
+ */
+describe('Topical Signpost Retrieval', () => {
   let ctx: TestGad;
 
   beforeEach(() => {
@@ -20,37 +26,40 @@ describe('Goal and Assumption Retrieval', () => {
 
   afterEach(() => ctx.cleanup());
 
-  it('should retrieve goal chunks related to a file blob', () => {
+  it('retrieves all signposts related to a file blob', () => {
     const { gad } = ctx;
 
     // Snapshot the file to get its content hash
     const snapshot = gad.snapshotFile('src/payment.ts');
     const blobHash = snapshot.contentHash;
 
-    // Create goal and assumption chunks related to this file
-    const goal = gad.createChunk({
-      content: 'Integrate Stripe payment gateway for processing payments',
-      chunkType: 'goal',
+    // Create two signposts pointing at the same file
+    const sp1 = gad.createChunk({
+      content: 'Payment processing entry point',
+      topicLabel: 'payment-entry',
       attribution: 'user',
       relations: [{ targetType: 'blob', targetHash: blobHash }],
     });
 
-    const assumption = gad.createChunk({
-      content: 'Payment amounts are always in USD cents',
-      chunkType: 'assumption',
+    const sp2 = gad.createChunk({
+      content: 'Stripe gateway integration is stubbed with a TODO',
+      topicLabel: 'stripe-integration',
       attribution: 'agent',
       relations: [{ targetType: 'blob', targetHash: blobHash }],
     });
 
-    // Verify getChunksFor returns the related chunks
-    const relatedChunks = gad.getChunksFor('blob', blobHash);
-    expect(relatedChunks.length).toBe(2);
-    const types = relatedChunks.map((c) => c.chunkType);
-    expect(types).toContain('goal');
-    expect(types).toContain('assumption');
+    // Verify both come back regardless of topic label
+    const related = gad.getChunksFor('blob', blobHash);
+    expect(related).toHaveLength(2);
+    const hashes = related.map((c) => c.contentHash).sort();
+    expect(hashes).toEqual([sp1.contentHash, sp2.contentHash].sort());
+
+    // And the topic labels are preserved
+    const labels = related.map((c) => c.topicLabel).sort();
+    expect(labels).toEqual(['payment-entry', 'stripe-integration']);
   });
 
-  it('should retrieve assumptions via getReadsBefore for a mutation', () => {
+  it('retrieves reads that preceded a mutation (the assumption set)', () => {
     const { gad, repoPath } = ctx;
     const session = gad.createSession({ source: 'agents_sdk' });
 
@@ -86,52 +95,56 @@ describe('Goal and Assumption Retrieval', () => {
     });
     editHandle.complete();
 
-    // Create an assumption chunk related to the read blob
+    // Create a signpost pointing at the read blob (a topical note about
+    // the content the agent had in view when it made the change).
     gad.createChunk({
-      content: 'The stripe SDK is already installed and configured',
-      chunkType: 'assumption',
+      content: 'Stripe SDK is assumed available; integration stub is in this file',
+      topicLabel: 'stripe-integration',
       attribution: 'agent',
       relations: [{ targetType: 'blob', targetHash: readHash }],
     });
 
-    // Verify reads exist before the mutation
+    // The agent can retrieve the reads that happened before the mutation
     const readsBefore = gad.toolCalls.getReadsBefore(session.id, editHandle.id);
-    expect(readsBefore.length).toBe(1);
+    expect(readsBefore).toHaveLength(1);
     expect(readsBefore[0].filePath).toBe('src/payment.ts');
 
-    // Verify the assumption can be found via the read's content hash
-    const relatedChunks = gad.getChunksFor('blob', readHash);
-    expect(relatedChunks.length).toBe(1);
-    expect(relatedChunks[0].chunkType).toBe('assumption');
+    // And the topical signpost that points at the read content is findable
+    const relatedSignposts = gad.getChunksFor('blob', readHash);
+    expect(relatedSignposts).toHaveLength(1);
+    expect(relatedSignposts[0].topicLabel).toBe('stripe-integration');
   });
 
-  it('should handle multiple goals for same file across sessions', () => {
+  it('handles multiple signposts for the same file across sessions', () => {
     const { gad } = ctx;
 
     const snapshot = gad.snapshotFile('src/payment.ts');
     const blobHash = snapshot.contentHash;
 
-    // Session 1 creates a goal
+    // Session 1 creates a signpost
     const session1 = gad.createSession({ source: 'agents_sdk' });
     gad.createChunk({
-      content: 'Add input validation for payment amounts',
-      chunkType: 'goal',
+      content: 'Payment input validation is missing',
+      topicLabel: 'payment-validation',
       attribution: 'user',
       sourceSessionId: session1.id,
       relations: [{ targetType: 'blob', targetHash: blobHash }],
     });
 
-    // Session 2 creates a different goal for the same file
+    // Session 2 creates a different signpost for the same file
     const session2 = gad.createSession({ source: 'agents_sdk' });
     gad.createChunk({
-      content: 'Add logging for payment transactions',
-      chunkType: 'goal',
+      content: 'Payment transactions need logging for audit',
+      topicLabel: 'payment-logging',
       attribution: 'user',
       sourceSessionId: session2.id,
       relations: [{ targetType: 'blob', targetHash: blobHash }],
     });
 
-    const goals = gad.getChunksFor('blob', blobHash, { chunkTypes: ['goal'] });
-    expect(goals.length).toBe(2);
+    // Both signposts come back — no "active" filter in the new model
+    const signposts = gad.getChunksFor('blob', blobHash);
+    expect(signposts).toHaveLength(2);
+    const labels = signposts.map((c) => c.topicLabel).sort();
+    expect(labels).toEqual(['payment-logging', 'payment-validation']);
   });
 });

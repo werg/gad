@@ -78,17 +78,15 @@ expect.extend({
     };
   },
 
-  toHaveSemanticChunk(gad: Gad, chunkType: string, contentSubstring?: string) {
-    const sql = 'SELECT * FROM semantic_chunks WHERE chunk_type = ?';
-    const params: unknown[] = [chunkType];
-    const chunks = gad.db.query<any>(sql, params);
-    const matching = contentSubstring
-      ? chunks.filter((c: any) => c.content.includes(contentSubstring))
-      : chunks;
+  toHaveSemanticChunk(gad: Gad, contentSubstring: string) {
+    const chunks = gad.db.query<any>('SELECT * FROM semantic_chunks');
+    const matching = chunks.filter((c: any) =>
+      c.content.includes(contentSubstring),
+    );
     return {
       pass: matching.length > 0,
       message: () =>
-        `expected semantic chunk of type "${chunkType}"${contentSubstring ? ` containing "${contentSubstring}"` : ''}`,
+        `expected semantic chunk containing "${contentSubstring}"`,
     };
   },
 
@@ -121,7 +119,7 @@ declare module 'vitest' {
     toHaveBlobFor(contentHash: string): T;
     toHaveSession(sessionId: string): T;
     toHaveParsedStructure(nodeName: string, nodeType?: string): T;
-    toHaveSemanticChunk(chunkType: string, contentSubstring?: string): T;
+    toHaveSemanticChunk(contentSubstring: string): T;
     toHaveSemanticChunkMention(chunkHash: string, sessionId?: string): T;
   }
   interface AsymmetricMatchersContaining {
@@ -131,7 +129,7 @@ declare module 'vitest' {
     toHaveBlobFor(contentHash: string): void;
     toHaveSession(sessionId: string): void;
     toHaveParsedStructure(nodeName: string, nodeType?: string): void;
-    toHaveSemanticChunk(chunkType: string, contentSubstring?: string): void;
+    toHaveSemanticChunk(contentSubstring: string): void;
     toHaveSemanticChunkMention(chunkHash: string, sessionId?: string): void;
   }
 }

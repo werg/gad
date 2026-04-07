@@ -124,15 +124,15 @@ describe('Full workflow integration', () => {
     // Snapshot to get a blob hash
     const fileVersion = gad.snapshotFile('src/main.ts');
 
-    // Create semantic chunks
+    // Create semantic chunks (topical signposts)
     const decision = gad.createChunk({
       content: 'We decided to use console.log for debugging.',
-      chunkType: 'decision',
+      topicLabel: 'debug-strategy',
       attribution: 'architect',
     });
     const rationale = gad.createChunk({
       content: 'Console.log is simple and universally supported.',
-      chunkType: 'rationale',
+      topicLabel: 'debug-strategy',
       attribution: 'architect',
     });
 
@@ -356,7 +356,7 @@ describe('Full workflow integration', () => {
     const plan = gad.recordPlan({ content: 'Refactor app.ts', title: 'Refactor', sessionId: session.id });
 
     // Chunks
-    const chunk = gad.createChunk({ content: 'Reason for refactor', chunkType: 'rationale', sourceSessionId: session.id });
+    const chunk = gad.createChunk({ content: 'Reason for refactor', topicLabel: 'refactor-rationale', sourceSessionId: session.id });
     gad.relateChunk(chunk.contentHash, 'blob', hash);
 
     // Now verify everything is consistent
@@ -376,7 +376,7 @@ describe('Full workflow integration', () => {
     expect(activePlans).toHaveLength(1);
     expect(activePlans[0].id).toBe(plan.id);
 
-    const activeChunks = gad.getActiveChunks();
+    const activeChunks = gad.listChunks();
     expect(activeChunks.length).toBeGreaterThanOrEqual(1);
 
     // Verify raw count queries

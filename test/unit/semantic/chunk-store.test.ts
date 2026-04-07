@@ -35,7 +35,7 @@ describe('ChunkStore', () => {
     it('creates a chunk with correct fields', () => {
       const chunk = store.createChunk({
         content: 'hello world',
-        chunkType: 'note',
+        topicLabel: 'greetings',
         attribution: 'user',
       });
 
@@ -45,19 +45,24 @@ describe('ChunkStore', () => {
 
       expect(chunk.contentHash).toBe(expectedHash);
       expect(chunk.content).toBe('hello world');
-      expect(chunk.chunkType).toBe('note');
+      expect(chunk.topicLabel).toBe('greetings');
       expect(chunk.firstSeenAt).toBeTruthy();
+    });
+
+    it('creates a chunk without a topic label', () => {
+      const chunk = store.createChunk({ content: 'no label' });
+      expect(chunk.topicLabel).toBeNull();
     });
 
     it('is idempotent for same content', () => {
       const chunk1 = store.createChunk({
         content: 'duplicate content',
-        chunkType: 'note',
+        topicLabel: 'note',
       });
 
       const chunk2 = store.createChunk({
         content: 'duplicate content',
-        chunkType: 'note',
+        topicLabel: 'note',
       });
 
       expect(chunk1.contentHash).toBe(chunk2.contentHash);
@@ -174,45 +179,7 @@ describe('ChunkStore', () => {
     });
   });
 
-  describe('supersedeChunk', () => {
-    it('links old chunk to new chunk', () => {
-      const old = store.createChunk({ content: 'version 1' });
-      const newer = store.createChunk({ content: 'version 2' });
-
-      store.supersedeChunk(old.contentHash, newer.contentHash);
-
-      const rows = db.query<{ old_hash: string; new_hash: string }>(
-        'SELECT old_hash, new_hash FROM semantic_supersedence',
-      );
-      expect(rows).toHaveLength(1);
-      expect(rows[0].old_hash).toBe(old.contentHash);
-      expect(rows[0].new_hash).toBe(newer.contentHash);
-    });
-  });
-
-  describe('getActiveChunks', () => {
-    it('excludes superseded chunks', () => {
-      const old = store.createChunk({ content: 'old content' });
-      const newer = store.createChunk({ content: 'new content' });
-      store.supersedeChunk(old.contentHash, newer.contentHash);
-
-      const active = store.getActiveChunks();
-
-      const hashes = active.map((c) => c.contentHash);
-      expect(hashes).toContain(newer.contentHash);
-      expect(hashes).not.toContain(old.contentHash);
-    });
-
-    it('filters by chunk type', () => {
-      store.createChunk({ content: 'note a', chunkType: 'note' });
-      store.createChunk({ content: 'decision b', chunkType: 'decision' });
-      store.createChunk({ content: 'note c', chunkType: 'note' });
-
-      const notes = store.getActiveChunks({ chunkTypes: ['note'] });
-      expect(notes).toHaveLength(2);
-      expect(notes.every((c) => c.chunkType === 'note')).toBe(true);
-    });
-
+  describe('listChunks', () => {
     it('filters by attribution via mention join', () => {
       store.createChunk({
         content: 'alice note',
@@ -223,68 +190,90 @@ describe('ChunkStore', () => {
         attribution: 'bob',
       });
 
-      const aliceChunks = store.getActiveChunks({ attribution: 'alice' });
+      const aliceChunks = store.listChunks({ attribution: 'alice' });
       expect(aliceChunks).toHaveLength(1);
       expect(aliceChunks[0].content).toBe('alice note');
     });
 
-    it('returns all active chunks when no filters', () => {
+    it('returns all chunks when no filters', () => {
       store.createChunk({ content: 'one' });
       store.createChunk({ content: 'two' });
       store.createChunk({ content: 'three' });
 
-      const active = store.getActiveChunks();
-      expect(active).toHaveLength(3);
+      const chunks = store.listChunks();
+      expect(chunks).toHaveLength(3);
     });
   });
 
-  describe('getChunkChain', () => {
-    it('follows supersedence in both directions', () => {
-      const v1 = store.createChunk({ content: 'version 1' });
-      const v2 = store.createChunk({ content: 'version 2' });
-      const v3 = store.createChunk({ content: 'version 3' });
+  describe('chunk_embeddings', () => {
+    it('upserts and retrieves a chunk embedding', () => {
+      const chunk = store.createChunk({ content: 'embed me' });
+      const vector = Buffer.from(new Float32Array([0.1, 0.2, 0.3]).buffer);
 
-      store.supersedeChunk(v1.contentHash, v2.contentHash);
-      store.supersedeChunk(v2.contentHash, v3.contentHash);
+      store.upsertChunkEmbedding({
+        chunkHash: chunk.contentHash,
+        model: 'test-model',
+        dim: 3,
+        vector,
+      });
 
-      // Starting from the middle should discover all three
-      const chain = store.getChunkChain(v2.contentHash);
-      expect(chain).toHaveLength(3);
-
-      const contents = chain.map((c) => c.content);
-      expect(contents).toContain('version 1');
-      expect(contents).toContain('version 2');
-      expect(contents).toContain('version 3');
+      const got = store.getChunkEmbedding(chunk.contentHash, 'test-model');
+      expect(got).not.toBeNull();
+      expect(got!.chunkHash).toBe(chunk.contentHash);
+      expect(got!.model).toBe('test-model');
+      expect(got!.dim).toBe(3);
+      expect(got!.vector.equals(vector)).toBe(true);
     });
 
-    it('returns empty array for non-existent hash', () => {
-      const chain = store.getChunkChain('nonexistent');
-      expect(chain).toEqual([]);
+    it('replaces an existing embedding for the same (chunk, model) pair', () => {
+      const chunk = store.createChunk({ content: 'embed me' });
+      const v1 = Buffer.from(new Float32Array([0.1]).buffer);
+      const v2 = Buffer.from(new Float32Array([0.9]).buffer);
+
+      store.upsertChunkEmbedding({ chunkHash: chunk.contentHash, model: 'm', dim: 1, vector: v1 });
+      store.upsertChunkEmbedding({ chunkHash: chunk.contentHash, model: 'm', dim: 1, vector: v2 });
+
+      const got = store.getChunkEmbedding(chunk.contentHash, 'm');
+      expect(got!.vector.equals(v2)).toBe(true);
     });
 
-    it('returns single chunk if no supersedence', () => {
-      const chunk = store.createChunk({ content: 'standalone' });
-      const chain = store.getChunkChain(chunk.contentHash);
-      expect(chain).toHaveLength(1);
-      expect(chain[0].contentHash).toBe(chunk.contentHash);
+    it('listChunkEmbeddings returns all embeddings for a model', () => {
+      const a = store.createChunk({ content: 'a' });
+      const b = store.createChunk({ content: 'b' });
+      const c = store.createChunk({ content: 'c' });
+      const v = Buffer.from(new Float32Array([0]).buffer);
+
+      store.upsertChunkEmbedding({ chunkHash: a.contentHash, model: 'm', dim: 1, vector: v });
+      store.upsertChunkEmbedding({ chunkHash: b.contentHash, model: 'm', dim: 1, vector: v });
+      store.upsertChunkEmbedding({ chunkHash: c.contentHash, model: 'other', dim: 1, vector: v });
+
+      const m = store.listChunkEmbeddings('m');
+      expect(m).toHaveLength(2);
+      expect(m.map((e) => e.chunkHash).sort()).toEqual([a.contentHash, b.contentHash].sort());
     });
+  });
 
-    it('handles fan-out supersedence', () => {
-      // One chunk superseded by two different chunks
-      const original = store.createChunk({ content: 'original' });
-      const branchA = store.createChunk({ content: 'branch A' });
-      const branchB = store.createChunk({ content: 'branch B' });
+  describe('turn_embeddings', () => {
+    it('upserts and retrieves a turn embedding', () => {
+      // Need a real session and turn to satisfy FK constraints
+      db.execute(
+        `INSERT INTO sessions (id, source, started_at) VALUES (?, ?, datetime('now'))`,
+        ['s1', 'test'],
+      );
+      db.execute(
+        `INSERT INTO conversation_turns (id, session_id, role, content, turn_index, timestamp)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+        [7, 's1', 'user', 'hi', 0],
+      );
 
-      store.supersedeChunk(original.contentHash, branchA.contentHash);
-      store.supersedeChunk(original.contentHash, branchB.contentHash);
+      const vector = Buffer.from(new Float32Array([1, 2, 3, 4]).buffer);
+      store.upsertTurnEmbedding({ turnId: 7, model: 'test-model', dim: 4, vector });
 
-      const chain = store.getChunkChain(original.contentHash);
-      expect(chain).toHaveLength(3);
-
-      const contents = chain.map((c) => c.content);
-      expect(contents).toContain('original');
-      expect(contents).toContain('branch A');
-      expect(contents).toContain('branch B');
+      const got = store.getTurnEmbedding(7, 'test-model');
+      expect(got).not.toBeNull();
+      expect(got!.turnId).toBe(7);
+      expect(got!.dim).toBe(4);
+      expect(got!.vector.equals(vector)).toBe(true);
     });
   });
 });

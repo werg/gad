@@ -16,7 +16,7 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const GAD_REPO_ROOT = resolve(__dirname, '..', '..');
 const GAD_DAEMON = join(GAD_REPO_ROOT, 'node_modules', '.bin', 'gad-daemon');
 
-const phase = process.argv[2]; // 'pre' or 'post'
+const phase = process.argv[2]; // 'pre' | 'post' | 'userprompt'
 
 // Read stdin
 const chunks = [];
@@ -102,19 +102,33 @@ async function ensureDaemon() {
 try {
   await ensureDaemon();
 
-  const method = phase === 'pre' ? 'preToolUse' : 'postToolUse';
-  const response = await sendRequest({
-    method,
-    params: {
-      sessionId: input.session_id || 'unknown',
-      toolName: input.tool_name,
-      toolUseId: input.tool_use_id || `${Date.now()}`,
-      toolInput: input.tool_input || {},
-      toolResponse: input.tool_response,
-      cwd: input.cwd || process.cwd(),
-      gitBranch: input.git_branch,
-    },
-  });
+  let response;
+  if (phase === 'userprompt') {
+    response = await sendRequest({
+      method: 'userPromptSubmit',
+      params: {
+        sessionId: input.session_id || 'unknown',
+        prompt: input.prompt ?? '',
+        cwd: input.cwd || process.cwd(),
+        gitBranch: input.git_branch,
+        timestamp: input.timestamp,
+      },
+    });
+  } else {
+    const method = phase === 'pre' ? 'preToolUse' : 'postToolUse';
+    response = await sendRequest({
+      method,
+      params: {
+        sessionId: input.session_id || 'unknown',
+        toolName: input.tool_name,
+        toolUseId: input.tool_use_id || `${Date.now()}`,
+        toolInput: input.tool_input || {},
+        toolResponse: input.tool_response,
+        cwd: input.cwd || process.cwd(),
+        gitBranch: input.git_branch,
+      },
+    });
+  }
 
   process.stdout.write(JSON.stringify(response?.hookOutput || {}) + '\n');
 } catch {
