@@ -345,5 +345,41 @@ describe('ClaudeCodeHooks', () => {
       const toolCalls = toolCallTracker.getToolCalls(sessionId);
       expect(toolCalls).toHaveLength(2);
     });
+
+    it('should reuse an existing session and last user turn after hooks are recreated', () => {
+      const hooks1 = makeHooks();
+      hooks1.userPromptSubmit('persist this prompt across daemon restarts');
+
+      const existingTurn = sessionTracker.getTurns(sessionId)[0];
+      expect(existingTurn.turnIndex).toBe(0);
+
+      const hooks2 = makeHooks();
+      hooks2.preToolUse('Grep', { pattern: 'hello' }, 'tu-recreated-1');
+      hooks2.postToolUse('Grep', { pattern: 'hello' }, 'src/hello.ts:1:hello', 'tu-recreated-1');
+
+      const sessions = sessionTracker.getSessions({ source: 'claude_code' });
+      expect(sessions).toHaveLength(1);
+
+      const toolCalls = toolCallTracker.getToolCalls(sessionId);
+      expect(toolCalls).toHaveLength(1);
+      expect(toolCalls[0].turnId).toBe(existingTurn.id);
+    });
+
+    it('should continue turn numbering when hooks are recreated', () => {
+      const hooks1 = makeHooks();
+      hooks1.userPromptSubmit('first prompt before restart');
+
+      const hooks2 = makeHooks();
+      hooks2.userPromptSubmit('second prompt after restart');
+
+      const sessions = sessionTracker.getSessions({ source: 'claude_code' });
+      expect(sessions).toHaveLength(1);
+
+      const turns = sessionTracker.getTurns(sessionId);
+      expect(turns).toHaveLength(2);
+      expect(turns[0].turnIndex).toBe(0);
+      expect(turns[1].turnIndex).toBe(1);
+      expect(turns[1].content).toBe('second prompt after restart');
+    });
   });
 });

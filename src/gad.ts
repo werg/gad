@@ -340,6 +340,16 @@ export class Gad {
     return this.chunks.getChunkMentions(chunkHash);
   }
 
+  /** Add a provenance or grounding mention to an existing semantic chunk. */
+  addChunkMention(params: {
+    chunkHash: string;
+    attribution?: string;
+    sourceSessionId?: string;
+    sourceTurnId?: number;
+  }): void {
+    this.chunks.addChunkMention(params);
+  }
+
   /** Get all semantic chunks related to a target. */
   getChunksFor(targetType: string, targetHash: string): SemanticChunk[] {
     return this.semantic.getChunksFor(targetType, targetHash);

@@ -23,6 +23,39 @@ export interface BootstrapResult {
   config: Record<string, any> | null;
 }
 
+export function groundSignpostEvidence(
+  gad: Gad,
+  params: {
+    chunkHash: string;
+    sourceSessionId: string;
+    evidence: string[];
+  },
+): void {
+  const validTurnIds = new Set(
+    gad.sessions.getTurns(params.sourceSessionId).map((turn) => turn.id),
+  );
+
+  for (const ref of params.evidence) {
+    const classified = classifyEvidence(ref);
+    if (classified.kind === 'file') {
+      const tracked = gad.getTrackedFile(classified.path);
+      if (tracked?.currentHash) {
+        gad.relateChunk(params.chunkHash, 'blob', tracked.currentHash);
+      }
+      continue;
+    }
+
+    if (classified.kind === 'turn' && validTurnIds.has(classified.turnId)) {
+      gad.addChunkMention({
+        chunkHash: params.chunkHash,
+        attribution: 'grounding',
+        sourceSessionId: params.sourceSessionId,
+        sourceTurnId: classified.turnId,
+      });
+    }
+  }
+}
+
 /**
  * Run an agent that reads key project files and bootstraps the semantic graph
  * with goals, constraints, facts, and architectural decisions.
@@ -139,9 +172,8 @@ export async function bootstrapSemanticGraph(
 
   // Create a topical-signpost chunk for each parsed signpost. The TOPIC line
   // becomes both content and topic_label. Evidence references are translated
-  // into relations (for files) or mentions (for turns). Unknown references
-  // are silently dropped — they're just navigation hints that didn't match
-  // anything we can link to.
+  // into blob relations (for files) or grounding mentions (for turns).
+  // Unknown / invalid references are silently dropped.
   const createdChunks: SemanticChunk[] = [];
 
   for (const signpost of collectedSignposts) {
@@ -152,18 +184,11 @@ export async function bootstrapSemanticGraph(
       sourceSessionId: gadSessionId,
     });
 
-    for (const ref of signpost.evidence) {
-      const classified = classifyEvidence(ref);
-      if (classified.kind === 'file') {
-        const tracked = gad.getTrackedFile(classified.path);
-        if (tracked?.currentHash) {
-          gad.relateChunk(created.contentHash, 'blob', tracked.currentHash);
-        }
-      }
-      // turn / unknown evidence is ignored at the relation layer —
-      // turns would need their own mention row with a session id, which
-      // the bootstrap agent doesn't have in scope for project-level signposts.
-    }
+    groundSignpostEvidence(gad, {
+      chunkHash: created.contentHash,
+      sourceSessionId: gadSessionId,
+      evidence: signpost.evidence,
+    });
 
     createdChunks.push(created);
   }

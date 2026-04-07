@@ -2,12 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Gad } from '../../src/gad.js';
 import {
   parseSignpostsFromText,
   classifyEvidence,
   parseConfigFromText,
   buildProjectSpecificClaudeMd,
   applyBootstrapConfig,
+  groundSignpostEvidence,
 } from '../../src/bootstrap.js';
 
 describe('parseSignpostsFromText', () => {
@@ -174,6 +176,66 @@ describe('classifyEvidence', () => {
   it('returns unknown for empty input', () => {
     expect(classifyEvidence('').kind).toBe('unknown');
     expect(classifyEvidence('   ').kind).toBe('unknown');
+  });
+});
+
+describe('groundSignpostEvidence', () => {
+  let tmpDir: string;
+  let gad: Gad;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'gad-bootstrap-grounding-'));
+    writeFileSync(join(tmpDir, 'README.md'), '# Test repo\n');
+    gad = Gad.init(tmpDir, { snapshotBaseline: false });
+    gad.snapshotFile('README.md');
+  });
+
+  afterEach(() => {
+    gad.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('grounds signposts to cited turns in the bootstrap session', () => {
+    const session = gad.createSession({
+      id: 'bootstrap-session',
+      source: 'test',
+    });
+    const firstTurn = gad.recordTurn({
+      sessionId: session.id,
+      role: 'user',
+      content: 'Track user-grounded signposts.',
+      turnIndex: 0,
+    });
+    gad.recordTurn({
+      sessionId: session.id,
+      role: 'assistant',
+      content: 'I will analyze the repo.',
+      turnIndex: 1,
+    });
+
+    const chunk = gad.createChunk({
+      content: 'README-driven project overview',
+      topicLabel: 'README-driven project overview',
+      attribution: 'agent',
+      sourceSessionId: session.id,
+    });
+
+    groundSignpostEvidence(gad, {
+      chunkHash: chunk.contentHash,
+      sourceSessionId: session.id,
+      evidence: ['README.md', `turn:${firstTurn.id}`, 'turn:999999', 'not a path'],
+    });
+
+    const relations = gad.getRelationsFor(chunk.contentHash);
+    expect(relations).toHaveLength(1);
+    expect(relations[0].targetType).toBe('blob');
+    expect(relations[0].targetHash).toBe(gad.getTrackedFile('README.md')!.currentHash);
+
+    const mentions = gad.getChunkMentions(chunk.contentHash);
+    const groundingMentions = mentions.filter((m) => m.attribution === 'grounding');
+    expect(groundingMentions).toHaveLength(1);
+    expect(groundingMentions[0].sourceSessionId).toBe(session.id);
+    expect(groundingMentions[0].sourceTurnId).toBe(firstTurn.id);
   });
 });
 

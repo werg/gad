@@ -34,15 +34,30 @@ export function createClaudeCodeHooks(params: {
   let currentTurnId: number | undefined;
   let nextTurnIndex = 0;
 
+  function hydrateTurnState(sessionId: string): void {
+    const turns = params.sessionTracker.getTurns(sessionId);
+    nextTurnIndex = turns.reduce(
+      (max, turn) => Math.max(max, turn.turnIndex + 1),
+      0,
+    );
+    currentTurnId = [...turns].reverse().find((turn) => turn.role === 'user')?.id;
+  }
+
   function ensureSession(): string {
     if (!gadSessionId) {
-      const session = params.sessionTracker.createSession({
-        id: params.sessionId,
-        source: 'claude_code',
-        projectPath: params.repoPath,
-        gitBranch: params.gitBranch,
-      });
-      gadSessionId = session.id;
+      const existing = params.sessionTracker.getSession(params.sessionId);
+      if (existing) {
+        gadSessionId = existing.id;
+        hydrateTurnState(existing.id);
+      } else {
+        const session = params.sessionTracker.createSession({
+          id: params.sessionId,
+          source: 'claude_code',
+          projectPath: params.repoPath,
+          gitBranch: params.gitBranch,
+        });
+        gadSessionId = session.id;
+      }
     }
     return gadSessionId;
   }

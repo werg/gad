@@ -153,6 +153,25 @@ export class ChunkStore {
     return rows.map(rowToMention);
   }
 
+  addChunkMention(params: {
+    chunkHash: string;
+    attribution?: string;
+    sourceSessionId?: string;
+    sourceTurnId?: number;
+  }): void {
+    this.db.execute(
+      `INSERT OR IGNORE INTO semantic_chunk_mentions
+         (chunk_hash, attribution, source_session_id, source_turn_id)
+       VALUES (?, ?, ?, ?)`,
+      [
+        params.chunkHash,
+        params.attribution ?? null,
+        params.sourceSessionId ?? null,
+        params.sourceTurnId ?? null,
+      ],
+    );
+  }
+
   /**
    * List chunks, optionally filtered by attribution or first-seen time.
    * No notion of "active" — there is no supersedence in the new model.
